@@ -583,7 +583,7 @@ table.needs tr.picked td.nm{font-weight:600}
         <div class="pchips ipick" id="ipick"></div>
         <div class="filters">
           <label class="chk">team <select id="ideateam"></select></label>
-          <label class="chk"><input type="checkbox" id="ideafair"> only fair for both sides</label>
+          <label class="chk" title="both teams' expected categories won go up, each judged on its own odds against the league, and you don't take more than about one point of league z; adds 2-for-2 trades"><input type="checkbox" id="ideafair"> only trades that help both sides</label>
           <label class="chk" id="ideafawrap"><input type="checkbox" id="ideafa" checked> include free agents</label>
           <input type="search" id="iq" placeholder="Search players…" autocomplete="off" spellcheck="false">
         </div>
@@ -629,7 +629,7 @@ table.needs tr.picked td.nm{font-weight:600}
       <li><b>Trying a move</b>: click a trade idea, a free agent, or your own players. The bars then show now (grey, top) and after (colored, below), with the change in points of odds. The tabs above the bars and the line at the bottom show the change in expected categories for each horizon. Click clear to remove it.</li>
       <li><b>Plan labels</b> (Target, Secure, Hold, Punt) sit on the bars: ROS uses your season plan, This wk and Next wk each week's own plan, which starts over each week. Solid is your call, dashed is the board's suggestion; click one to change it. They add a plan gain wherever moves are scored and tint the strips. Untick show plan labels (top right) to hide them. The board never suggests Punt.</li>
       <li><b>Strips</b>: every free agent and trade idea has a row of small bars, one per category in the order of the big bars: up is better odds, down is worse, full height is 20 points or more. Click a category above a strip to sort by it.</li>
-      <li><b>Trade ideas</b> start from three places. A category I want: every trade and pickup that raises it at least 1 point (clicking a category's name on the bars opens this). A player I'd move: every one-for-one for him. A player I'd get: one or two of your players that would bring him back. Click a row to load it, then add or remove players in the Trade builder for 2-for-1 or 2-for-2. "Uneven" marks deals where one side gives up clearly more value.</li>
+      <li><b>Trade ideas</b> start from three places. A category I want: every trade and pickup that raises it at least 1 point (clicking a category's name on the bars opens this). A player I'd move: every one-for-one for him. A player I'd get: one or two of your players that would bring him back. Click a row to load it, then add or remove players in the Trade builder for 2-for-1 or 2-for-2. "Uneven" marks deals where one side gives up clearly more value. Tick only trades that help both sides to keep trades where both teams' expected categories won go up, each judged on its own odds against the league (so a team gains where it's fighting and gives where it's already safe or out of reach), and where you don't take more than about one point of z. That also adds 2-for-2 trades, which is where most of these are.</li>
       <li><b>What teams need</b> (Trades): every team's rest-of-season odds in each category, as small bars, with you on top. An outlined bar marks a category where that team is at 40% or worse and you're at 60% or better (or a category you punt): something you could spare. Fit counts those. Picking a category you want sorts the teams strongest in it first. Click a team to narrow the trade ideas and the builder to them.</li>
       <li><b>This wk, Next wk, ROS</b> (in tables): expected categories won added by a player (points in a points league). This week includes stats already banked, so a category that's locked or lost is worth nothing.</li>
       <li><b>Roster values</b>: what you'd lose with him gone and his spot empty. <b>Free agents</b>: the best add/drop swap; the player under the number is who you'd drop. With an open roster spot it's a plain add. A click loads the swap for the horizon on the bars (or for the plan, when sorted by plan).</li>
@@ -2309,7 +2309,7 @@ function computeBoard(league, snap, opts){
     const after = H.ros.score(rows), sz = a => a.reduce((s,r)=>s+(r.val1||0), 0);
     return {gives:gives.map(m=>m.key), giveNames:gives.map(m=>m.name), gets:gets.map(x=>x.key), getNames:gets.map(x=>x.name), team:t,
       mine:after.score - H.ros.base.score, theirs:scoreVsLeague(theirs, t, "ros").score - teamNeeds(t).score,
-      probs:after.probs||null, zGive:sz(gives), zGet:sz(gets)};
+      probs:after.probs||null, zGive:sz(gives), zGet:sz(gets), zGiveTop:Math.max(...gives.map(m=>m.val1||0)), zGetTop:Math.max(...gets.map(x=>x.val1||0))};
   }
   /* every way to get one player: each of your players for him, and each pair of yours for him */
   const PACKS = new Map();
@@ -2323,6 +2323,37 @@ function computeBoard(league, snap, opts){
     for (let i=0; i<mm.length; i++) for (let j=i+1; j<mm.length; j++) out.push(dealPack([mm[i], mm[j]], [x], t));
     PACKS.set(key, out);
     return out;
+  }
+  /* helps both sides: a trade either manager could propose. Each team's expected categories won (rest of season, average
+     week, against the whole league) rises by at least MUTUAL_MIN. Each team is judged on its own odds, so a category it has
+     locked up or given up counts for little and one it's fighting for counts most. You also don't take more than about one
+     point of league z (what other managers see), in total and in the best player each side gets, so it doesn't read as
+     a fleece or a star for scraps. */
+  const MUTUAL_MIN = 0.02;
+  const helpsBoth = d => d.theirs!=null && d.mine >= MUTUAL_MIN && d.theirs >= MUTUAL_MIN && d.zGet - d.zGive <= FAIR.z
+    && (d.zGetTop==null || d.zGetTop - d.zGiveTop <= FAIR.z);
+  /* two-for-two trades that help both sides. Too many to score them all (about 70,000 in a 12-team league), so each pair
+     is first estimated as the sum of its two one-for-ones (the better pairing), and the best SWAP2_N per team are scored
+     exactly. Against a full search on both leagues' Dec 15 pulls this keeps every one of the top 25. */
+  const SWAP2_N = 100;
+  let SWAPS2 = null;
+  function swaps2(){
+    if (SWAPS2) return SWAPS2;
+    if (pts) return (SWAPS2 = []);
+    const one = new Map(deals().map(d=>[d.give+">"+d.get, d])), mm = mine.filter(m=>m.x), out = [];
+    const est = (u, v) => u && v ? Math.min(u.mine+v.mine, u.theirs+v.theirs) : -1e9;
+    for (const t of Object.keys(teams)) if (t!==me){
+      const th = teams[t].filter(x=>x.x), g = (m, x) => one.get(m.key+">"+x.key), cand = [];
+      for (let i=0; i<mm.length; i++) for (let j=i+1; j<mm.length; j++) for (let a=0; a<th.length; a++) for (let b=a+1; b<th.length; b++){
+        if ((th[a].val1||0) + (th[b].val1||0) - (mm[i].val1||0) - (mm[j].val1||0) > FAIR.z
+          || Math.max(th[a].val1||0, th[b].val1||0) - Math.max(mm[i].val1||0, mm[j].val1||0) > FAIR.z) continue;
+        const e = Math.max(est(g(mm[i],th[a]), g(mm[j],th[b])), est(g(mm[i],th[b]), g(mm[j],th[a])));
+        cand.push({e, gives:[mm[i],mm[j]], gets:[th[a],th[b]]});
+      }
+      cand.sort((x,y)=>y.e-x.e);
+      for (const c of cand.slice(0, SWAP2_N)){ const d = dealPack(c.gives, c.gets, t); if (helpsBoth(d)) out.push(d); }
+    }
+    return (SWAPS2 = out);
   }
   function deals(){
     if (DEALS) return DEALS;
@@ -2570,7 +2601,7 @@ function computeBoard(league, snap, opts){
   }
 
   return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
-    suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, bands, dealBand, gamesOf, draws,
+    suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
 }
@@ -3336,18 +3367,20 @@ function ideaSet(p){ S.idea = Object.assign(S.idea||{}, p); save(); render(); mi
 function ideaRows(B){
   const o = ideaState(B), base = B.H.ros.base.probs, st = S.planLabels ? strategy(B) : null;
   const fromDeal = d => ({kind:"trade", gives:[d.give], giveNames:[d.giveName], gets:[d.get], getNames:[d.getName], team:d.team, mine:d.mine, theirs:d.theirs, zGive:d.zGive, zGet:d.zGet, probs:d.probs});
+  const fromPack = p => ({kind:"trade", gives:p.gives, giveNames:p.giveNames, gets:p.gets, getNames:p.getNames, team:p.team, mine:p.mine, theirs:p.theirs, zGive:p.zGive, zGet:p.zGet, probs:p.probs});
   let rows = [];
   if (o.mode==="cat"){
     rows = B.deals().map(fromDeal);
+    if (o.fair) rows = rows.concat(B.swaps2().map(fromPack));
     if (o.fa){ const F = B.faPlan(ALLT(B));
       for (const r of B.fa){ const f = F.get(r.key); if (!f || (S.hideOut && r.out)) continue;
         const dr = f.dropKey ? B.mine.find(m=>m.key===f.dropKey) : null;
         rows.push({kind:"fa", gives:dr?[dr.key]:[], giveNames:dr?[dr.name]:[], gets:[r.key], getNames:[r.name], team:"free agent", waiver:!!r.waiver, mine:f.plan/100, theirs:null,
           zGive:dr && dr.val1!=null ? dr.val1 : 0, zGet:r.val1!=null ? r.val1 : 0, probs:Object.fromEntries(B.league.cats.map(c=>[c.key, base[c.key]+f.per[c.key].raw/100]))}); } }
-  } else if (o.mode==="give") rows = o.give ? B.deals().filter(d=>d.give===o.give).map(fromDeal) : [];
-  else rows = o.get ? B.packagesFor(o.get).map(p=>({kind:"trade", gives:p.gives, giveNames:p.giveNames, gets:p.gets, getNames:p.getNames, team:p.team, mine:p.mine, theirs:p.theirs, zGive:p.zGive, zGet:p.zGet, probs:p.probs})) : [];
+  } else if (o.mode==="give") rows = o.give ? B.deals().filter(d=>d.give===o.give).map(fromDeal).concat(o.fair ? B.swaps2().filter(p=>p.gives.includes(o.give)).map(fromPack) : []) : [];
+  else rows = o.get ? B.packagesFor(o.get).map(fromPack).concat(o.fair ? B.swaps2().filter(p=>p.gets.includes(o.get)).map(fromPack) : []) : [];
   const q = String($("iq").value||"").trim().toLowerCase();
-  rows = rows.filter(d=>d.probs && (o.team==="ALL" || d.team===o.team) && (!o.fair || d.kind==="fa" || B.isFair(d))
+  rows = rows.filter(d=>d.probs && (o.team==="ALL" || d.team===o.team) && (!o.fair || d.kind==="fa" || B.helpsBoth(d))
     && (!q || (d.getNames.join(" ")+" "+d.giveNames.join(" ")+" "+d.team).toLowerCase().includes(q)));
   for (const d of rows){ d.dc = Object.fromEntries(B.league.cats.map(c=>[c.key, (d.probs[c.key]-base[c.key])*100]));
     d.plan = st ? B.stratDelta(base, d.probs, st.eff).total : null; d.fair = d.kind==="fa" || B.isFair(d); }
@@ -3379,7 +3412,7 @@ function renderIdeas(B){
   const names = (keys, ns) => keys.map((k,i)=>{ const r = rowOf(B, k); return `${esc(ns[i])}${r&&r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}`; }).join(" + ");
   const hl = o.mode==="cat" ? o.cat : null, ncol = 6 + (st?1:0);
   $("ideas").innerHTML = `<thead><tr><th class="l">You give</th><th class="l">You get</th>${th("id","value",`<span title="league-wide z, what other managers see: what you give → what you get. Sorts by the gap.">Value (z)</span>`,"hcol")}${th("id","cats",`<span title="change in your expected categories won per average week, rest of season">Exp. cats</span>`,"hcol")}${st?th("id","plan",`<span title="plan gain under your season plan labels, points of odds">Plan</span>`,"hcol"):""}${cstripHead(B, "id", st?st.eff:null, "change in your rest-of-season odds of winning each category; click a category to sort")}${th("id","them",`<span title="the other team's change in expected categories won, rest of season, as the model sees them">Them</span>`,"hcol")}</tr></thead><tbody>${
-    IDEAROWS.map((d,i)=>`<tr data-idea="${i}" class="pick${sameSet(PICK.add,d.gets)&&sameSet(PICK.drop,d.gives)?" picked":""}"><td class="nm">${d.gives.length ? names(d.gives, d.giveNames) : `<span class="muted">nobody (open spot)</span>`}</td><td class="nm">${names(d.gets, d.getNames)}<div class="meta">${esc(d.team)}${d.waiver?" · on waivers":""}${d.gives.length!==d.gets.length?` · ${d.gives.length}-for-${d.gets.length}`:""}${d.fair?"":` · <span class="muted" title="what you get is worth more than about one point of league z over what you give, or they come out behind">uneven</span>`}</div></td><td class="hv"><span class="v">${d.zGive.toFixed(1)} → ${d.zGet.toFixed(1)}</span></td><td class="hv"><span class="v ${cls(B,d.mine)}">${sg(B,d.mine)}</span></td>${st?`<td class="hv"><span class="v ${ppc(d.plan)}">${pp(d.plan)}</span></td>`:""}<td class="l csd">${cstrip(B, d.dc, st?st.eff:null, "rest of season", hl)}</td><td class="hv">${d.theirs==null?`<span class="zero">—</span>`:`<span class="v ${cls(B,d.theirs)}">${sg(B,d.theirs)}</span>`}</td></tr>`).join("")
+    IDEAROWS.map((d,i)=>`<tr data-idea="${i}" class="pick${sameSet(PICK.add,d.gets)&&sameSet(PICK.drop,d.gives)?" picked":""}"><td class="nm">${d.gives.length ? names(d.gives, d.giveNames) : `<span class="muted">nobody (open spot)</span>`}</td><td class="nm">${names(d.gets, d.getNames)}<div class="meta">${esc(d.team)}${d.waiver?" · on waivers":""}${d.gives.length!==d.gets.length||d.gets.length>1?` · ${d.gives.length}-for-${d.gets.length}`:""}${d.fair?"":` · <span class="muted" title="what you get is worth more than about one point of league z over what you give, or they come out behind">uneven</span>`}</div></td><td class="hv"><span class="v">${d.zGive.toFixed(1)} → ${d.zGet.toFixed(1)}</span></td><td class="hv"><span class="v ${cls(B,d.mine)}">${sg(B,d.mine)}</span></td>${st?`<td class="hv"><span class="v ${ppc(d.plan)}">${pp(d.plan)}</span></td>`:""}<td class="l csd">${cstrip(B, d.dc, st?st.eff:null, "rest of season", hl)}</td><td class="hv">${d.theirs==null?`<span class="zero">—</span>`:`<span class="v ${cls(B,d.theirs)}">${sg(B,d.theirs)}</span>`}</td></tr>`).join("")
     || `<tr><td class="l" colspan="${ncol}">${o.mode!=="cat" && !(o.give||o.get) ? "Pick a player above." : "Nothing matches these filters."}</td></tr>`}</tbody>`;
 }
 
@@ -3542,7 +3575,7 @@ async function mirror(){
       /* Trades: the idea list as shown (rest of season; perCat in percentage points of odds) */
       ideas: B.pts ? null : (()=>{ const {rows, o} = ideaRows(B), nm = k => k ? ((rowOf(B,k)||{}).name || null) : null;
         return {mode:o.mode, category:o.mode==="cat" ? o.cat : null, give:o.mode==="give" ? nm(o.give) : null, get:o.mode==="get" ? nm(o.get) : null,
-          team:o.team, fairOnly:!!o.fair, includeFreeAgents:o.mode==="cat" && !!o.fa, sort:S.sort.id, total:rows.length,
+          team:o.team, helpsBothOnly:!!o.fair, includeFreeAgents:o.mode==="cat" && !!o.fa, sort:S.sort.id, total:rows.length,
           rows: rows.slice(0,30).map(d=>({kind:d.kind, gives:d.giveNames, gets:d.getNames, team:d.team, zGive:r3(d.zGive), zGet:r3(d.zGet), catsChange:r3(d.mine), theirCatsChange:r3(d.theirs), fair:d.fair,
             perCat:Object.fromEntries(Object.entries(d.dc).map(([k,v])=>[k, r3(v)])), planGain: d.plan!=null ? r3(d.plan) : null}))}; })(),
       board: {horizon:S.bh, tab:S.tab, planLabels:!!S.planLabels, pinnedDrop: pinOf(B) ? B.pinRow(pinOf(B)).name : null},
