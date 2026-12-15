@@ -331,6 +331,7 @@ th.hcol{min-width:62px}
 .strat .rng{opacity:.8}
 input.gl{width:3.4em; font:inherit; font-size:12px; padding:1px 3px; border:1px solid var(--ink-3); border-radius:4px; background:transparent; color:var(--ink); text-align:right}
 .gls input.gl{margin:0 2px}
+.badge.G{color:var(--ink-2)} .gset{font-size:11px; color:var(--ink-3); margin-top:6px} .gset a{text-decoration:none; color:var(--ink-3)}
 .bar.bP{opacity:.45}
 .movebox .mhead{margin-bottom:6px}
 .movebox .hz.on{font-weight:600; text-decoration:underline}
@@ -634,7 +635,7 @@ table.needs tr.picked td.nm{font-weight:600}
       <li><b>This wk, Next wk, ROS</b> (in tables): expected categories won added by a player (points in a points league). This week includes stats already banked, so a category that's locked or lost is worth nothing.</li>
       <li><b>Roster values</b>: what you'd lose with him gone and his spot empty. <b>Free agents</b>: the best add/drop swap; the player under the number is who you'd drop. With an open roster spot it's a plain add. A click loads the swap for the horizon on the bars (or for the plan, when sorted by plan).</li>
       <li><b>Injuries</b>: a player who's out counts zero games. "if back" is his value if he played, and "spot" is what his roster spot would be worth with the best free agent in it. An IL slot costs nothing. A questionable player's next game counts at <span id="qplay"></span>; later games count in full.</li>
-      <li><b>Games left</b>: Yahoo's projected games, pulled toward last season's games rate for players who missed time. Type your own number (under the bars when a move is loaded, or on the Players tab) to override it; clear it to go back.</li>
+      <li><b>Games left</b>: Yahoo's projected games, pulled toward last season's games rate for players who missed time. Type your own number for any player, yours or another team's (the Games left column on the Players tab, or under the bars when a move is loaded) to override it. A player you've set shows a small "N g" mark, and every number you set is listed under the season bars with an × to go back to Yahoo's.</li>
       <li><b>Days</b>: his games with the opponent (@ = road). A struck-through day means he sits because your starting slots are full.</li>
       <li><b>Odds</b> under 5% or over 95% read "unlikely" or "likely", because the model's tails aren't trustworthy.</li>
       <li><b>Units</b>: trade value is league-wide z (what other managers see). Category changes are percentage points of odds. Expected cats is the number of categories you would expect to win. Trades assume the players switch today; real trades take a day or two to process.</li>
@@ -1982,6 +1983,9 @@ function computeBoard(league, snap, opts){
      season, so durable players get a narrow range and injury-prone ones a wide one. */
   const GAMES_K = 12, GAMES_K_USER = 25;
   const gamesOver = opts.games || {};
+  /* your number follows the player: keyed by name and NBA team, and still found by name alone if his NBA team changed */
+  const gamesByName = new Map();
+  for (const [k, v] of Object.entries(gamesOver)){ const n = k.split("|")[0]; gamesByName.set(n, gamesByName.has(n) ? null : v); }
   function rosWeekly(p, x){
     const rem = teamLeft(p.nba), pw = winDays>=7 ? (teamPerWeek(p.nba) || avgPW) : avgPW;
     let gp;
@@ -1990,7 +1994,7 @@ function computeBoard(league, snap, opts){
     else gp = rem;
     const yShare = gp/rem, prevRate = x.s.prev && x.s.prev[0]>=20 ? Math.min(1, x.s.prev[0]/82) : null;
     let share = prevRate==null ? yShare : Math.min(yShare, (yShare+prevRate)/2), src = prevRate!=null && prevRate<yShare ? "yahoo+last season" : "yahoo";
-    const key = p.name+"|"+p.nba, user = gamesOver[key];
+    const key = p.name+"|"+p.nba, user = key in gamesOver ? gamesOver[key] : gamesByName.get(p.name);
     if (user!=null && isFinite(+user)){ share = Math.max(0, Math.min(1, +user/rem)); src = "you"; }
     share = Math.max(0.02, Math.min(0.995, share));
     const k = src==="you" ? GAMES_K_USER : GAMES_K;
@@ -3154,7 +3158,7 @@ function renderBars(B){
     const val = wi ? `${esc(SB.oddsLabel(a))} <span class="${ppc(d)}">${pp(d)}</span>${warn}` : esc(SB.oddsLabel(v));
     const tip = `${c.label}: ${pc(v)}% to win it${H.opp?" against "+H.opp:isR?" in an average week against the league":""}${g?`, ${ord(g.rank)} of ${g.of} in the league`:""}${b?`; bad case ${pc(b.lo)}%, good case ${pc(b.hi)}% (the thin line)`:""}${wi?`; ${pc(a)}% with the move loaded`:""}.`;
     return `<div class="bar${l?" b"+l:""}" title="${esc(tip)}"><span class="cat">${name}${chip}</span><span class="track">${track}<i class="tick"></i></span><span class="val mono">${val}</span><span class="qty mono">${qty}</span></div>`;
-  }).join("") + `<div class="wplan-note">${lab ? `${isR?"Season plan":HLONG[h]+" plan"}: ${lab.anySet ? `solid = your call, dashed = the board's suggestion${isR?"":` · <a href="#" data-wreset="${h}">back to the suggestion</a>`}` : "the board's suggestion"} · click a label to change it${isR?"":" · starts over each week"}. ` : ""}Click a category for ${S.tab==="players"?"the free agents who raise it":"trades and pickups that raise it"}.${isR?" The thin line under a bar runs from a bad case to a good case for injuries and form.":""}</div>`;
+  }).join("") + `<div class="wplan-note">${lab ? `${isR?"Season plan":HLONG[h]+" plan"}: ${lab.anySet ? `solid = your call, dashed = the board's suggestion${isR?"":` · <a href="#" data-wreset="${h}">back to the suggestion</a>`}` : "the board's suggestion"} · click a label to change it${isR?"":" · starts over each week"}. ` : ""}Click a category for ${S.tab==="players"?"the free agents who raise it":"trades and pickups that raise it"}.${isR?" The thin line under a bar runs from a bad case to a good case for injuries and form.":""}</div>${isR?gamesSetLine(B):""}`;
 }
 /* what the loaded move involves, under the bars */
 function renderMoveNote(B, ev){
@@ -3239,7 +3243,8 @@ const LBL = {T:"Target", S:"Secure", H:"Hold", P:"Punt"};
 const gamesFor = id => (S.games && S.games[id]) || {};
 function setGames(key, val){
   S.games = S.games || {}; const g = Object.assign({}, S.games[S.cur]||{});
-  const n = parseInt(val, 10);
+  const n = parseInt(val, 10), nm = key.split("|")[0];
+  for (const k of Object.keys(g)) if (k!==key && k.split("|")[0]===nm) delete g[k];   /* same player under an old NBA team */
   if (val==="" || !isFinite(n)) delete g[key]; else g[key] = Math.max(0, n);
   S.games[S.cur] = g; save(); putStrat(); refresh();
 }
@@ -3438,9 +3443,19 @@ function daysCell(B, r, mini){
     if (mini) return `<span class="dm${g.home?" home":""}${g.prob>0&&g.prob<1?" q":""}${g.prob===0||il?" out":""}${sat.has(d)?" sat":""}" title="${esc(t)}"></span>`;
     return `<span class="dd opp${g.prob>0&&g.prob<1?" q":""}${g.prob===0||il?" out":""}${sat.has(d)?" sat":""}" title="${esc(t)}"><i>${dow(d)}</i>${g.home?"":"@"}${esc(g.o||"?")}</span>`; }).join("")}</span>${mini ? `<span class="dmn">${by.size}</span>` : ""}</td>`;
 }
+const gset = r => r && r.rosInfo && r.rosInfo.src==="you" ? `<span class="badge G" title="${esc(`games left: you set ${r.rosInfo.gp} of ${r.rosInfo.rem} (Yahoo projects ${r.rosInfo.yahoo}). Rest-of-season numbers, team strength and trade ideas use yours. Change it in the Games left column on Players.`)}">${r.rosInfo.gp} g</span>` : "";
+/* games you set, for every team in the league, listed under the season bars so a changed number is never hidden */
+function gamesSetLine(B){
+  const g = gamesFor(S.cur), ks = Object.keys(g);
+  if (!ks.length) return "";
+  const items = ks.map(k=>{ const nm = k.split("|")[0], r = rowOf(B, k) || [...B.allRows.values()].find(x=>x.name===nm);
+    const team = r ? (B.teamOf.get(r.key) || "free agent") : null;
+    return `${esc(nm)} <b>${r && r.rosInfo && r.rosInfo.src==="you" ? r.rosInfo.gp : g[k]}</b>${r && r.rosInfo && r.rosInfo.rem ? ` of ${r.rosInfo.rem}` : ""} <span class="sub2">${r ? `Yahoo ${r.rosInfo.yahoo}${team && team!==B.me ? " · "+esc(team) : ""}` : "not in this pull"}</span> <a href="#" data-glclear="${esc(k)}" title="go back to the board's number">×</a>`; });
+  return `<div class="gls gset">Games left you set: ${items.join(" · ")}</div>`;
+}
 function nameCell(r){
   const min = r.min && (r.min.recent!=null || r.min.season!=null) ? ` · ${r.min.recent!=null?(+r.min.recent).toFixed(0):"?"}/${r.min.season!=null?(+r.min.season).toFixed(0):"?"} min` : "";
-  return `<td class="nm">${esc(r.name)}${r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}${r.waiver?`<span class="badge W" title="on waivers: needs a claim">W</span>`:""}<div class="meta">${r.team?`<b>${esc(r.team)}</b> · `:""}${esc(r.pos)} · ${esc(r.nba)}${min}${r.used&&r.used!==S.source?` · ${esc(r.used)}`:""}</div></td>`;
+  return `<td class="nm">${esc(r.name)}${r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}${r.waiver?`<span class="badge W" title="on waivers: needs a claim">W</span>`:""}${gset(r)}<div class="meta">${r.team?`<b>${esc(r.team)}</b> · `:""}${esc(r.pos)} · ${esc(r.nba)}${min}${r.used&&r.used!==S.source?` · ${esc(r.used)}`:""}</div></td>`;
 }
 const SLOT_RANK = (B, s) => { const i = B.league.slots.indexOf(s); return i>=0 ? i : /^BN$/i.test(s) ? 50 : 60; };
 function sorter(B, kind){
@@ -3449,11 +3464,13 @@ function sorter(B, kind){
   return (a,b) => { const x=g(a), y=g(b); return (x>y?1:x<y?-1:0)*d; };
 }
 const th = (kind, k, label, c) => { const on = S.sort[kind].k===k; return `<th class="${c||""}${on?" on":""}" data-sort="${kind}:${k}">${label}${on?(S.sort[kind].d>0?" ↑":" ↓"):""}</th>`; };
+const glCell = (B, r) => { const f = B.gamesOf(r); return `<td class="hv">${f ? glInput(r, f)+`<span class="sub2">${f.lo}–${f.hi}${f.src==="you"?" · yours":""}</span>` : ""}</td>`; };
+const GL_TH = `<th class="hcol" title="games left this season: the board's number (Yahoo's projection), or yours. Type a number to set it for any player; clear it to go back.">Games left</th>`;
 function renderRoster(B){
-  const rows = B.mine.slice().sort(sorter(B,"ro"));
+  const rows = B.mine.slice().sort(sorter(B,"ro")), gl = S.tab==="players";
   $("roster-note").textContent = `${B.mine.length} players · ${B.pts?"projected points":"expected cats"} he adds`;
-  $("roster").innerHTML = `<thead><tr>${th("ro","slot","Slot","l")}${th("ro","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(h=>th("ro",h,HL[h],"hcol")).join("")}</tr></thead><tbody>${
-    rows.map(r=>`<tr data-pick="drop:${esc(r.key)}" class="pick${B.onIL(r)?" il":""}${PICK.drop.includes(r.key)?" picked":""}"><td class="slotc">${esc(r.slot||"")}</td>${nameCell(r)}${daysCell(B,r)}${SB.HORIZONS.map(h=>hv(B,r,h,"ro")).join("")}</tr>`).join("")}</tbody>`;
+  $("roster").innerHTML = `<thead><tr>${th("ro","slot","Slot","l")}${th("ro","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(h=>th("ro",h,HL[h],"hcol")).join("")}${gl?GL_TH:""}</tr></thead><tbody>${
+    rows.map(r=>`<tr data-pick="drop:${esc(r.key)}" class="pick${B.onIL(r)?" il":""}${PICK.drop.includes(r.key)?" picked":""}"><td class="slotc">${esc(r.slot||"")}</td>${nameCell(r)}${daysCell(B,r)}${SB.HORIZONS.map(h=>hv(B,r,h,"ro")).join("")}${gl?glCell(B,r):""}</tr>`).join("")}</tbody>`;
 }
 function poolOf(B){
   const want = S.poolBy && S.poolBy[S.cur];
@@ -3477,8 +3494,9 @@ function renderFA(B){
   if (!/^(name|week|next|ros)$/.test(S.sort.fa.k)) S.sort.fa = {k:SB.HORIZONS.includes(S.bh)?S.bh:"week", d:-1};
   list.sort(sorter(B,"fa"));
   $("fa-note").textContent = `${list.length} shown of ${src.length}` + (pool!=="FA" ? " · click their players to get, yours to give" + (pin ? ` · values swap out ${B.pinRow(pin).name} (your pick)` : "") + (pool!=="ALL" && !B.pts ? " · their ROS odds: " + needsLine(B, pool) : "") : B.openSpots && !pin ? ` · ${B.openSpots} open spot${B.openSpots>1?"s":""}: plain adds` : (pin ? ` · each value swaps out ${B.pinRow(pin).name} (your pick)` : " · roster full: each value is the best add/drop swap"));
-  $("fa").innerHTML = `<thead><tr>${th("fa","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(h=>th("fa",h,HL[h],"hcol")).join("")}</tr></thead><tbody>${
-    list.slice(0,80).map(r=>`<tr data-pick="add:${esc(r.key)}" class="pick${PICK.add.includes(r.key)?" picked":""}">${nameCell(r)}${daysCell(B,r)}${SB.HORIZONS.map(h=>hv(B,r,h,"fa")).join("")}</tr>`).join("")}</tbody>`;
+  const gl = S.tab==="players";
+  $("fa").innerHTML = `<thead><tr>${th("fa","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(h=>th("fa",h,HL[h],"hcol")).join("")}${gl?GL_TH:""}</tr></thead><tbody>${
+    list.slice(0,80).map(r=>`<tr data-pick="add:${esc(r.key)}" class="pick${PICK.add.includes(r.key)?" picked":""}">${nameCell(r)}${daysCell(B,r)}${SB.HORIZONS.map(h=>hv(B,r,h,"fa")).join("")}${gl?glCell(B,r):""}</tr>`).join("")}</tbody>`;
 }
 /* free agents, on This week and Players: expected cats per horizon, plan gain (labels on), and a strip of
    each category's change in odds for the horizon on the bars. A click loads that horizon's swap onto the bars. */
@@ -3507,6 +3525,7 @@ function renderFAList(B, list0, src){
 
 document.addEventListener("click", e=>{
   if (e.target.closest("input.gl, select")) return;   /* typing games left or picking from a list shouldn't pick the row */
+  const gc = e.target.closest("[data-glclear]"); if (gc){ e.preventDefault(); setGames(gc.dataset.glclear, ""); return; }
   const t = e.target.closest("[data-sort]"), pb = e.target.closest("[data-pos]");
   if (t){ const [kind,...rest] = t.dataset.sort.split(":"), k = rest.join(":"); const s = S.sort[kind] || (S.sort[kind] = {k, d:-1});
     if (s.k===k) s.d *= -1; else { s.k = k; s.d = (k==="name"||k==="slot"||(kind==="id"&&k==="value")) ? 1 : -1; }
