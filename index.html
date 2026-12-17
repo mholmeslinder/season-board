@@ -585,6 +585,7 @@ table.needs tr.picked td.nm{font-weight:600}
         <div class="realline" id="real-line"></div>
         <div class="bars" id="real-bars"></div>
         <details class="realteams" id="real-teams-wrap"><summary>All teams: categories a week so far · board</summary><div id="real-teams"></div></details>
+        <div class="wplan-note" id="real-bt"></div>
         <div class="wplan-note" id="real-foot"></div>
       </section>
     </aside>
@@ -652,10 +653,10 @@ table.needs tr.picked td.nm{font-weight:600}
       <li><b>What teams need</b> (Trades): every team's rest-of-season odds in each category, as small bars, with you on top. An outlined bar marks a category where that team is at 40% or worse and you're at 60% or better (or a category you punt): something you could spare. Fit counts those. Picking a category you want sorts the teams strongest in it first. Click a team to narrow the trade ideas and the builder to them.</li>
       <li><b>This wk, Next wk, ROS</b> (in tables): expected categories won added by a player (points in a points league). This week includes stats already banked, so a category that's locked or lost is worth nothing.</li>
       <li><b>Roster values</b>: what you'd lose with him gone and his spot empty. <b>Free agents</b>: the best add/drop swap; the player under the number is who you'd drop. With an open roster spot it's a plain add. A click loads the swap for the horizon on the bars (or for the plan, when sorted by plan).</li>
-      <li><b>Injuries</b>: a player who's out counts zero games. "if back" is his value if he played, and "spot" is what his roster spot would be worth with the best free agent in it. An IL slot costs nothing. A questionable player's next game counts at <span id="qplay"></span>; later games count in full.</li>
-      <li><b>Games left</b>: Yahoo's projected games, pulled toward last season's games rate for players who missed time. Type your own number for any player, yours or another team's (the Games left column on the Players tab, or under the bars when a move is loaded) to override it. A player you've set shows a small "N g" mark, and every number you set is listed under the season bars with an × to go back to Yahoo's.</li>
+      <li><b>Injuries and rest</b>: every player, on every team, gets a chance of playing each of his team's games, learned from this season's box scores: how often he's played, and how often players who had missed that many games in a row played the next one. A player tagged Out plays none of his next game, then comes back gradually; his first game back counts a little lighter. A questionable player's next game counts at most <span id="qplay"></span>. When a hurt player can go to an open IL slot, a waiver pickup plays the games he's expected to miss. "if back" is his value if he played, and "spot" is what his roster spot would be worth with the best free agent in it. Pulls from before box scores were saved use the old rule: Out counts zero games, everyone else plays every game.</li>
+      <li><b>Games left</b>: from the same chances (Yahoo's projection is in the tooltip). Type your own number for any player, yours or another team's (the Games left column on the Players tab, or under the bars when a move is loaded) to override it. A player you've set shows a small "N g" mark, and every number you set is listed under the season bars with an × to go back to the board's.</li>
       <li><b>Days</b>: his games with the opponent (@ = road). A struck-through day means he sits because your starting slots are full.</li>
-      <li><b>Odds</b> under 5% or over 95% read "unlikely" or "likely", because the model's tails aren't trustworthy.</li>
+      <li><b>Odds</b> are set wide enough to match past weeks: a category the board gave about 70% was won about 70% of the time (Model vs results shows the check). Under 5% or over 95% reads "unlikely" or "likely".</li>
       <li><b>Units</b>: trade value is league-wide z (what other managers see). Category changes are percentage points of odds. Expected cats is the number of categories you would expect to win. Trades assume the players switch today; real trades take a day or two to process.</li>
       <li><b>Per game</b> (under the bars when a move is loaded): each player's single-game range in every category, from ESPN box scores. It uses the last 30 days when the stats source is last 7, 14 or 30 days, otherwise the season. Thin line = 1 in 10 to 9 in 10 of his games, thick part = the middle half, mark = his typical game. Same scale for everyone in a category, so a wide bar is a streaky player and a short one is steady. The numbers are the middle half. FG% and FT% count games with an attempt.</li>
       <li><b>Players tab</b>: free agents (with strips), every rostered player, or one team. On another team, click their players to get and yours to give.</li>
@@ -1226,7 +1227,7 @@ table.needs tr.picked td.nm{font-weight:600}
             if(R.err) bad=R.err;
             else if(R.bye) seen[id0]=1;
             else if(R.week&&R.week!==w0) bad='asked for week '+w0+' but the page shows week '+R.week;
-            else { if(!W0.days.length) W0.days=R.days; if(R.mismatch) mism.push(w0);
+            else { if(!W0.days.length) W0.days=R.days; if(!W0.cols) W0.cols=R.cols; if(R.mismatch) mism.push(w0);
               Object.keys(R.teams).forEach(function(i){ seen[i]=1; W0.teams[i]=R.teams[i]; }); seen[id0]=1; }
           }catch(e){ bad=String(e&&e.message||e); stopRes=bad; }
         }
@@ -1882,7 +1883,13 @@ function slotFits(slot, p){
 /* ---------- moments ----------
    A player's game, or a team's week, is a vector: each counting stat [mean, var]; each ratio
    [num_mu, num_var, den_mu, den_var, cov]. Vectors add across players and games. */
-function makeModel(cats){
+/* How far a team's week can stray from its projection. The stat-by-stat spread above (DISP, rate error, games)
+   misses what moves a real week most: lineup changes, streaming pickups, minutes swings. Checked against every
+   finished week's real matchups (tool/model/backtest.js in season-board-data), win chances from that spread alone
+   were far too sure (said 97%, happened 70-84%), so the spread is widened by this factor. Set by the backtest. */
+const SPREAD = 3;
+function makeModel(cats, spread){
+  const S = spread==null ? SPREAD : spread;
   const counts = cats.filter(c=>c.kind==="count"), ratios = cats.filter(c=>c.kind==="ratio");
   const NC = counts.length, NS = 2*NC + 5*ratios.length;
   const R0 = k => 2*NC + 5*k;
@@ -1931,7 +1938,7 @@ function makeModel(cats){
   function winProbs(mine, opp){
     const A=catStats(mine), B=catStats(opp), out={};
     for (const c of cats){
-      const d=(A[c.key][0]-B[c.key][0])*c.dir, sd=Math.sqrt(A[c.key][1]+B[c.key][1]);
+      const d=(A[c.key][0]-B[c.key][0])*c.dir, sd=S*Math.sqrt(A[c.key][1]+B[c.key][1]);
       out[c.key] = sd>1e-9 ? ndtr(d/sd) : d>0 ? 1 : d<0 ? 0 : 0.5;
     }
     return out;
@@ -2029,6 +2036,104 @@ const Q_PLAY = 0.6;   // chance a questionable player plays his next game (shown
 const isOut = st => OUT_ST.has(up(st));
 const isDoubt = st => DOUBT_ST.has(up(st));
 
+/* ---------- availability: how often each player actually plays ----------
+   Learned on load from this season's box scores in the snapshot (gamelog: each game each player played;
+   teamGames: the days each NBA team played). Two things predict whether a player plays a given future game:
+   how many of his team's games in a row he has just missed (by far the strongest sign), and his own share of
+   games this season, shrunk toward the league's (once a player is back, past absences say little). The curve
+   that turns "missed s in a row" into "plays the game j games from now" is fitted from the same box scores,
+   so it follows this season's pool, not a guess. Fitted once per snapshot and cut at `upTo` (a day number from
+   gamelogMeta.start), so a backtest can fit on what was known before a past week. */
+const AV_K = 100;                 // weight (in games) of the league-wide play rate against a player's own. Checked on 3 to 6 weeks ahead: 20 played healthy players with a lot of missed games ~20% short, 100 got them right and was best overall
+const AV_SB = [0,1,2,3,6,11];     // missed-in-a-row buckets
+const AV_JB = [0,1,2,3,6,11,21];  // games-ahead buckets
+const AV_FIRST = 0.85;            // first game back after 3+ missed is ~85% of a normal game (minutes, this season's box scores)
+const AV_FULL = 41;               // beyond what the season has shown, a long absence fades out by this many games ahead
+const avBucket = (edges, x) => { let b = 0; for (let i=0;i<edges.length;i++) if (x>=edges[i]) b = i; return b; };
+/* his team's game days with 1 (played) or 0 (missed). A player traded this season played days his current
+   team didn't; those days belong to his old team (the team that played on most of them), whose schedule
+   counts up to his last game there. */
+function avSeq(own, nba, TG, upTo){
+  const set = new Set(own.filter(d=>d<upTo)), cur = new Set((TG[nba]||[]).filter(d=>d<upTo));
+  const foreign = [...set].filter(d=>!cur.has(d));
+  let days;
+  if (!foreign.length) days = [...cur];
+  else {
+    let best = null, bn = 0;
+    for (const [t, ds] of Object.entries(TG)){ if (t===nba) continue; const s = new Set(ds); const n = foreign.reduce((a,d)=>a+(s.has(d)?1:0),0); if (n>bn){ bn=n; best=t; } }
+    const cut = Math.max(...foreign);
+    days = (best ? TG[best].filter(d=>d<=cut && d<upTo) : []).concat([...cur].filter(d=>d>cut));
+  }
+  days = [...new Set(days.concat([...set]))].sort((a,b)=>a-b);
+  return days.map(d=>set.has(d) ? 1 : 0);
+}
+function avFit(snap, upTo, K){
+  const G = snap && snap.gamelog, TG = snap && snap.teamGames;
+  if (!G || !TG || !snap.gamelogMeta) return null;
+  K = K==null ? AV_K : K;
+  const seqs = [];
+  for (const [key, gl] of Object.entries(G)){
+    const nba = key.split("|").pop(), q = avSeq(gl.map(g=>g[0]), nba, TG, upTo);
+    if (q.length) seqs.push(q);
+  }
+  let pl = 0, n = 0; for (const q of seqs){ pl += q.reduce((a,b)=>a+b,0); n += q.length; }
+  if (n < 50) return null;
+  const m0 = pl/n;
+  const ns = AV_SB.length, nj = AV_JB.length, P = [], E = [];
+  for (let s=0;s<ns;s++){ P.push(new Array(nj).fill(0)); E.push(new Array(nj).fill(0)); }
+  for (const q of seqs){
+    let played = 0, s = 0;
+    for (let i=0;i<q.length;i++){
+      if (i) { s = q[i-1] ? 0 : s+1; played += q[i-1]; }
+      const a = (K*m0 + played)/(K + i), sb = avBucket(AV_SB, s);
+      for (let j=0; i+j<q.length && j<AV_JB[nj-1]+10; j++){ const jb = avBucket(AV_JB, j); P[sb][jb] += q[i+j]; E[sb][jb] += a; }
+    }
+  }
+  /* each cell: played / expected, pulled toward 1 by 10 games of evidence; for a run of misses the chance of
+     playing only rises with time, so later cells never fall below earlier ones */
+  const T = P.map((row,s)=>row.map((p,j)=>(p+10)/(E[s][j]+10)));
+  const N = E.map(row=>row.slice());
+  for (let s=1;s<ns;s++) for (let j=1;j<nj;j++) T[s][j] = Math.max(T[s][j], T[s][j-1]);
+  return {m0, K, T, N, upTo, start: snap.gamelogMeta.start};
+}
+/* one player: chance he plays each of his team's next games (index j = 0 is the next one), weighted by how
+   much of a game he gives (first game back is lighter). status is Yahoo's tag at pull time (live board only). */
+function avPlayer(fit, gl, nba, TG, upTo, status){
+  const q = avSeq((gl||[]).map(g=>g[0]), nba, TG, upTo);
+  let played = q.reduce((a,b)=>a+b,0), s = 0;
+  for (let i=q.length-1; i>=0 && !q[i]; i--) s++;
+  const known = !!gl;
+  if (!known){ played = 0; s = 0; }
+  const n = known ? q.length : 0, a = (fit.K*fit.m0 + played)/(fit.K + n);
+  const out = isOut(status), doubt = isDoubt(status);
+  const nj = AV_JB.length;
+  const lastSeen = sb => { let j = nj-1; while (j>0 && fit.N[sb][j] < 30) j--; return j; };
+  const tAt = (s0, j) => {
+    const sb = avBucket(AV_SB, s0), jb = avBucket(AV_JB, j), top = lastSeen(sb);
+    if (jb <= top) return fit.T[sb][jb];
+    const t0 = fit.T[sb][top], j0 = AV_JB[top];
+    return t0 >= 1 ? t0 : t0 + (1-t0)*Math.min(1, (j-j0)/Math.max(1, AV_FULL-j0));
+  };
+  const memo = [];
+  const raw = j => {
+    if (memo[j]!=null) return memo[j];
+    let p;
+    if (out) p = j===0 ? 0 : a*tAt(s+1, j-1);
+    else { p = a*tAt(s, j); if (doubt && j===0) p = Math.min(p, Q_PLAY); }
+    return (memo[j] = Math.max(0, Math.min(1, p)));
+  };
+  const back = out || s>=3;
+  const wmemo = [];
+  let none = 1;   // chance he hasn't played yet before game j
+  const w = j => {
+    while (wmemo.length <= j){ const k = wmemo.length, p = raw(k);
+      wmemo.push(back ? p - (1-AV_FIRST)*p*none : p); none *= (1-p); }
+    return wmemo[j];
+  };
+  const share = rem => { rem = Math.max(1, Math.round(rem)); let t = 0; for (let j=0;j<rem;j++) t += w(j); return t/rem; };
+  return {a, s, played, of:n, out, back, known, p:raw, w, share};
+}
+
 function isoAddDays(iso, n){ const d=new Date(iso+"T12:00:00Z"); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); }
 const HORIZONS = ["week","next","ros"];
 
@@ -2062,7 +2167,7 @@ function computeBoard(league, snap, opts){
   opts = Object.assign({source:"proj", includeToday:true}, opts||{});
   objectiveFor(league);
   const pts = league.objective==="points";
-  const M = makeModel(pts ? [] : league.cats);
+  const M = makeModel(pts ? [] : league.cats, opts.spread);
   const W = league.weights || {};
   const players = snap.players || {};
   const keyOf = p => p.name+"|"+p.nba;
@@ -2129,7 +2234,7 @@ function computeBoard(league, snap, opts){
   /* your number follows the player: keyed by name and NBA team, and still found by name alone if his NBA team changed */
   const gamesByName = new Map();
   for (const [k, v] of Object.entries(gamesOver)){ const n = k.split("|")[0]; gamesByName.set(n, gamesByName.has(n) ? null : v); }
-  function rosWeekly(p, x){
+  function rosWeekly(p, x, av){
     const rem = teamLeft(p.nba), pw = winDays>=7 ? (teamPerWeek(p.nba) || avgPW) : avgPW;
     let gp;
     if (x.s.proj && x.s.proj[0]>0) gp = Math.min(x.s.proj[0], rem);
@@ -2137,6 +2242,8 @@ function computeBoard(league, snap, opts){
     else gp = rem;
     const yShare = gp/rem, prevRate = x.s.prev && x.s.prev[0]>=20 ? Math.min(1, x.s.prev[0]/82) : null;
     let share = prevRate==null ? yShare : Math.min(yShare, (yShare+prevRate)/2), src = prevRate!=null && prevRate<yShare ? "yahoo+last season" : "yahoo";
+    /* with box scores: the share of his team's remaining games he's expected to play (availability model) */
+    if (av){ share = av.share(rem); src = "box scores"; }
     const key = p.name+"|"+p.nba, user = key in gamesOver ? gamesOver[key] : gamesByName.get(p.name);
     if (user!=null && isFinite(+user)){ share = Math.max(0, Math.min(1, +user/rem)); src = "you"; }
     share = Math.max(0.02, Math.min(0.995, share));
@@ -2146,6 +2253,29 @@ function computeBoard(league, snap, opts){
       lo: Math.round(lo*rem), hi: Math.round(hi*rem)};
   }
   if (winDays < 7) warnings.push("The snapshot's schedule doesn't reach past this week, so rest-of-season uses the league-average games per week.");
+
+  /* availability (see avFit): fitted on the snapshot's box scores up to today. Pulls from before box scores
+     were saved fall back to the old rule (everyone plays every game, Out players none this week). */
+  const AVS = snap.gamelogMeta && snap.gamelogMeta.start;
+  const dayNo = iso => Math.round((Date.parse(iso+"T12:00:00Z")-Date.parse(AVS+"T12:00:00Z"))/864e5);
+  const upTo = AVS ? dayNo(today) : 0;
+  const AVF = opts.avail===false || !AVS ? null : (opts.avFit || avFit(snap, upTo, opts.avK));
+  const glByName = new Map();
+  if (AVF) for (const k of Object.keys(snap.gamelog)){ const n = k.split("|")[0]; glByName.set(n, glByName.has(n) ? null : k); }
+  const glOf = p => AVF ? (snap.gamelog[keyOf(p)] || (glByName.get(p.name) ? snap.gamelog[glByName.get(p.name)] : null)) : null;
+  const futureOf = new Map();
+  const futureGames = nba => { if (!futureOf.has(nba)) futureOf.set(nba, (sched[nba]||[]).filter(d=>ahead(d) && !(d===today && tipped.has(nba))).sort()); return futureOf.get(nba); };
+  /* replacement level: what a waiver pickup gives per game (the 3rd to 7th best free agents by value). With the
+     "any Out is an out" IL rule, games a hurt player misses while an IL slot is open go to such a pickup. */
+  const REP = (()=>{
+    if (!AVF) return null;
+    const xs = (snap.fa||[]).map(f=>P.get(keyOf(f))).filter(Boolean).map(x=>({x, v:zf(x)})).sort((a,b)=>b.v-a.v).slice(2,7);
+    if (!xs.length) return null;
+    const L = {}; for (const k of BASE) L[k] = xs.reduce((a,y)=>a+y.x.L[k],0)/xs.length;
+    return {L, pg:M.perGame(L), tau:xs[Math.floor(xs.length/2)].x.tau, fp:BASE.reduce((a,k)=>a+(W[k]||0)*L[k],0),
+      val:xs.reduce((a,y)=>a+y.v,0)/xs.length, play: AVF.m0*AVF.T[0][0]};
+  })();
+  const ilCount = league.il.length;
 
   /* one row per player on a roster or the wire */
   const missing = [];
@@ -2157,12 +2287,14 @@ function computeBoard(league, snap, opts){
       elig: p.elig || info.elig || null, min: x ? x.min : null, used: x ? x.used : null, srcGP: x ? x.gp : null,
       val1: x ? zf(x) : 0, nextGame: nextGame(p.nba)});
     r.g = {};
+    r.av = AVF && x ? avPlayer(AVF, glOf(p), p.nba, snap.teamGames, upTo, status) : null;
+    const fut = futureGames(p.nba);
     for (const h of ["week","next"]) r.g[h] = gamesIn(p.nba, D[h]).map(d=>{
       const o = (oppOf[p.nba]||[]).find(g=>g.d===d) || {};
-      const prob = r.out ? 0 : (r.doubt && d===r.nextGame) ? Q_PLAY : 1;
+      const prob = r.av ? r.av.w(Math.max(0, fut.indexOf(d))) : r.out ? 0 : (r.doubt && d===r.nextGame) ? Q_PLAY : 1;
       return {d, o:o.o||null, home:o.h??null, prob};
     });
-    r.rosInfo = x ? rosWeekly(p, x) : {gp:0, weekly:0};
+    r.rosInfo = x ? rosWeekly(p, x, r.av) : {gp:0, weekly:0};
     r.per = x ? perShow(x.L) : null;
     r.fpg = x && pts ? x.fp : null;
     return r;
@@ -2184,21 +2316,44 @@ function computeBoard(league, snap, opts){
      force: {key: playChance} overrides, used for "if he's back". */
   const slotsN = league.slots.length;
   const fitOf = r => league.slots.map(s=>slotFits(s,r));
+  /* IL refill: players who are out now (tagged Out, or missed their team's last 2+ games) can go to an open IL
+     slot, and a waiver pickup plays the games they're expected to miss for being hurt (never more games than the
+     hurt player would have played in that time). Same rule for every team. */
+  function refill(rows, h, force){
+    if (!REP) return [];
+    const isHurt = r => r.av && r.x && (r.out || r.av.s>=2) && !(force && force[r.key]!=null);
+    if (h==="ros"){
+      const c = rows.filter(isHurt).map(r=>({r, miss: Math.max(0, 1 - r.rosInfo.share/Math.max(r.av.a,1e-6))})).filter(c=>c.miss>0.02)
+        .sort((a,b)=>b.miss-a.miss).slice(0, ilCount);
+      return c.map(({r, miss})=>({g: Math.min(REP.play, r.av.a)*miss*r.rosInfo.pw}));
+    }
+    const open = ilCount - rows.filter(r=>onIL(r)).length;
+    if (open<=0) return [];
+    const c = rows.filter(r=>!onIL(r) && isHurt(r)).map(r=>{
+      const games = r.g[h].map(g=>({d:g.d, w: Math.min(REP.play, r.av.a)*Math.max(0, r.av.a-g.prob)/Math.max(r.av.a,1e-6)})).filter(g=>g.w>0.01);
+      return {r, games, miss: games.reduce((a,g)=>a+g.w,0)};
+    }).filter(c=>c.miss>0).sort((a,b)=>b.miss-a.miss).slice(0, open);
+    return c.map(({r, games})=>({key:"rep:"+r.key, val:REP.val, fit:r._fit||(r._fit=fitOf(r)), games}));
+  }
   function teamWeek(rows, h, force){
     if (h==="ros"){
-      /* everyone counts at his projected games (IL included); daily overlap ignored */
+      /* everyone counts at his expected games (IL included); daily overlap ignored */
       let v = M.zero(), fp = 0;
       for (const r of rows){ if (!r.x) continue; const g = r.rosInfo.weekly;
         if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, g, 0, r.x.tau)); fp += r.x.fp*g; }
+      for (const f of refill(rows, h, force)){ if (!pts) M.add(v, M.playerVec(REP.pg, REP.L, f.g, 0, REP.tau)); fp += REP.fp*f.g; }
       return {v, fp, st:null};
     }
     const act = rows.filter(r=>r.x && !onIL(r));
     const ps = act.map(r=>({key:r.key, val:r.val1, fit:r._fit||(r._fit=fitOf(r)),
       games:r.g[h].map(g=>({d:g.d, w: force && force[r.key]!=null ? force[r.key] : g.prob})).filter(g=>g.w>0)}));
-    const st = dailyStarts(ps, slotsN);
+    const reps = refill(rows, h, force);
+    const st = dailyStarts(ps.concat(reps), slotsN);
     let v = M.zero(), fp = 0;
     for (const r of act){ const s = st.get(r.key); if (!s || !s.eff) continue;
       if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, s.eff, s.q, r.x.tau)); fp += r.x.fp*s.eff; }
+    for (const f of reps){ const s = st.get(f.key); if (!s || !s.eff) continue;
+      if (!pts) M.add(v, M.playerVec(REP.pg, REP.L, s.eff, s.q, REP.tau)); fp += REP.fp*s.eff; }
     return {v, fp, st};
   }
 
@@ -2229,6 +2384,9 @@ function computeBoard(league, snap, opts){
       oppFP: oppT ? fieldW[0].fp : null,
       stats: pts ? null : M.catStats(base.v), oppStats: !pts && oppT ? M.catStats(oppVs[0]) : null};
   }
+
+  /* a backtest only needs the matchup odds */
+  if (opts.lite) return {H, teams, me, M, AVF, REP};
 
   /* ---------- values ---------- */
   const activeCap = league.size;
@@ -2681,7 +2839,8 @@ function computeBoard(league, snap, opts){
     }
     const teamV = {};
     for (const [t, rows] of Object.entries(teams))
-      teamV[t] = Array.from({length:NDRAW}, (_,d)=>{ const v = M.zero(); for (const r of rows) if (r.x) M.add(v, r.x.pg, g.get(r.key)[d]); return v; });
+      { const fillG = refill(rows, "ros").reduce((a,f)=>a+f.g,0);
+        teamV[t] = Array.from({length:NDRAW}, (_,d)=>{ const v = M.zero(); for (const r of rows) if (r.x) M.add(v, r.x.pg, g.get(r.key)[d]); if (fillG) M.add(v, REP.pg, fillG); return v; }); }
     const opps = Array.from({length:NDRAW}, (_,d)=>Object.keys(teams).filter(t=>t!==me).map(t=>teamV[t][d]));
     DR = {g, teamV, opps, n:NDRAW};
     return DR;
@@ -2747,7 +2906,7 @@ function computeBoard(league, snap, opts){
     return out;
   }
 
-  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
+  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, AVF, REP, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
     suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
@@ -2802,6 +2961,85 @@ function gameRanges(league, snap, source){
    are what the players who actually played produced. */
 const CANON = {"3PTM":"3PM", "ST":"STL"};
 const canon = s => { const u = up(s); return CANON[u] || u; };
+/* a week's category columns; pulls before they were saved only have each team's per-category results */
+const colsOf = W => W.cols || ((t => t ? Object.keys(t.cats).map(l=>({label:l, title:""})) : [])(Object.values(W.teams||{}).find(x=>x && x.cats)));
+/* ---------- backtest: the board's own model on every finished week ----------
+   For each finished week's real matchups, rebuild what was known the morning the week started and score
+   the board's expected categories against what each team actually won. Known then: rosters at the end of
+   the previous week (week 1: its own page), per-game stats from box scores before the week blended with
+   last season (Yahoo's projection is only kept for today, so it isn't used), availability fitted on box
+   scores before the week. Injury tags of past weeks aren't kept, so a player who missed his team's last 2
+   games stands in for an Out tag. Needs a pull with results and box scores (snap.results, snap.gamelog). */
+function backtest(league, snap, opts){
+  opts = opts || {};
+  if (!snap || !snap.results || !snap.gamelog || !snap.teamGames || !snap.gamelogMeta || league.objective==="points") return null;
+  const start = snap.gamelogMeta.start, cats = league.cats;
+  const dayN = s => Math.round((Date.parse(s+"T12:00:00Z")-Date.parse(start+"T12:00:00Z"))/864e5);
+  const weeks = Object.keys(snap.results).map(Number).filter(n=>n>0).sort((a,b)=>a-b).map(n=>snap.results[n])
+    .filter(W=>W && W.teams && W.final!==false && (W.days||[]).length);
+  const colOf = (c, cols) => (cols||[]).find(x=>(c.disp && x.label===c.disp) || (c.sname && x.title===c.sname)) || (cols||[]).find(x=>canon(x.label)===canon(c.label)) || null;
+  const byName = new Map(); for (const k of Object.keys(snap.players||{})) byName.set(snap.players[k].name, k);
+  const rows = [], games = [];
+  weeks.forEach((W, wi)=>{
+    const prevW = wi ? weeks[wi-1] : null, d0 = dayN(W.days[0]);
+    if (!Object.values((prevW||W).teams).some(t=>t.roster && t.roster.length)) return;
+    const G = {}; for (const [k,gl] of Object.entries(snap.gamelog)) G[k] = gl.filter(g=>g[0]<d0);
+    const TG = {}; for (const [t,ds] of Object.entries(snap.teamGames)) TG[t] = ds.filter(d=>d<d0);
+    const players = {};
+    const lineOf = gl => { if (!gl.length) return null; const s = new Array(12).fill(0); s[0] = gl.length;
+      for (const g of gl) for (let i=1;i<12;i++) s[i] += g[i+1]; for (let i=1;i<12;i++) s[i] /= gl.length; return s; };
+    const addP = (name, nba) => {
+      const k0 = byName.get(name); if (!k0) return null;
+      const p = snap.players[k0], key = name+"|"+nba;
+      if (!players[key]){ const gl = G[k0] || G[key] || []; G[key] = gl;
+        players[key] = {name, nba, pos:p.pos, elig:p.elig, status:"", s:{season:lineOf(gl), prev:(p.s&&p.s.prev)||null}}; }
+      return key;
+    };
+    const rosters = {};
+    for (const [id, t] of Object.entries((prevW||W).teams)){
+      const nm = W.teams[id] ? W.teams[id].team : t.team;
+      rosters[nm] = (t.roster||[]).filter(r=>!prevW || r[2]!=="--").map(([name, nba, slot])=>{
+        const key = addP(name, nba); if (!key) return null;
+        /* stand-in for an Out tag: missed his team's last 2 games */
+        const own = new Set(G[key].map(g=>g[0])), last2 = (TG[nba]||[]).slice(-2);
+        const st = G[key].length && last2.length===2 && last2.every(d=>!own.has(d)) ? "O" : "";
+        return {name, nba, pos:players[key].pos, slot: /^IL/i.test(slot) ? "IL" : slot==="--" ? "BN" : slot, status:st};
+      }).filter(Boolean);
+    }
+    const fa = (snap.fa||[]).map(f=>addP(f.name, f.nba) ? {name:f.name, nba:f.nba, pos:f.pos, status:""} : null).filter(Boolean);
+    const sched = {}; for (const [t,ds] of Object.entries(snap.teamGames)) sched[t] = ds.filter(d=>d>=d0).map(d=>isoAddDays(start, d));
+    const teamDef = {}; for (const [t,ds] of Object.entries(TG)) teamDef[t] = {gp:ds.length};
+    const hs = {players, rosters, fa, sched, opp:{}, started:{}, teamDef, today:W.days[0], week:{days:W.days, n:W.week},
+      gamelog:G, teamGames:TG, gamelogMeta:snap.gamelogMeta};
+    let fit = null;
+    for (const t of Object.values(W.teams)){
+      if (t.bye || !t.opp || !rosters[t.team] || !rosters[t.opp]) continue;
+      const s = Object.assign({}, hs, {me:t.team, matchup:{opp:t.opp, next:null}});
+      const B = computeBoard(league, s, Object.assign({source:"blend", includeToday:true, games:{}, lite:true, avFit:fit}, opts));
+      if (B.AVF) fit = B.AVF;
+      const probs = B.H.week.base.probs, res = {};
+      for (const c of cats){ const col = colOf(c, colsOf(W)); const x = col ? t.cats[col.label] : null; if (x) res[c.key] = x==="w" ? 1 : x==="t" ? .5 : 0; }
+      rows.push({week:W.week, team:t.team, opp:t.opp, actual:t.w+t.t/2, expected:B.H.week.base.score, probs, res});
+      /* games: each player's expected games this week (his slot aside) against the games he played */
+      const end = dayN(W.days[W.days.length-1]);
+      for (const r of B.teams[t.team]) if (r.x){
+        const gl = snap.gamelog[r.key] || snap.gamelog[byName.get(r.name)] || [];
+        games.push({week:W.week, team:t.team, name:r.name, expected:r.g.week.reduce((a,g)=>a+g.prob,0), of:r.g.week.length,
+          played:gl.filter(g=>g[0]>=d0 && g[0]<=end).length}); }
+    }
+  });
+  if (!rows.length) return null;
+  let ae = 0, an = 0, br = 0, bn = 0;
+  for (const r of rows){ ae += Math.abs(r.expected-r.actual); an += Math.abs(cats.length/2-r.actual);
+    for (const [k, y] of Object.entries(r.res)){ br += (r.probs[k]-y)**2; bn++; } }
+  const me = snap.me, mine = rows.filter(r=>r.team===me);
+  const avg = (xs, f) => xs.length ? xs.reduce((a,x)=>a+f(x),0)/xs.length : null;
+  const gsum = k => games.reduce((a,g)=>a+g[k],0);
+  const gRmse = games.length ? Math.sqrt(games.reduce((a,g)=>a+(g.expected-g.played)**2,0)/games.length) : null;
+  return {rows, games, gamesExpected: gsum("expected"), gamesPlayed: gsum("played"), gamesRmse: gRmse, n:rows.length, weeks:[...new Set(rows.map(r=>r.week))].length, mae:ae/rows.length, naive:an/rows.length,
+    brier: bn ? br/bn : null, me: mine.length ? {weeks:mine.length, expected:avg(mine,r=>r.expected), actual:avg(mine,r=>r.actual)} : null};
+}
+
 function reality(league, snap, B){
   if (!B || B.pts || !snap) return null;
   const st = Array.isArray(snap.standings) ? snap.standings : [], res = snap.results || {};
@@ -2816,7 +3054,7 @@ function reality(league, snap, B){
   const unmatched = [];
   const cats = league.cats.map(c=>{
     let w=0, l=0, t=0, n=0; const seq = [];
-    for (const {W, m} of played){ const col = colOf(c, W.cols); const x = col ? m.cats[col.label] : null;
+    for (const {W, m} of played){ const col = colOf(c, colsOf(W)); const x = col ? m.cats[col.label] : null;
       if (x==null) continue; n++; if (x==="w") w++; else if (x==="l") l++; else t++; seq.push(x==="w" ? 1 : x==="t" ? .5 : 0); }
     if (played.length && !n) unmatched.push(c.label);
     const last = seq.slice(-3);
@@ -2837,7 +3075,7 @@ function reality(league, snap, B){
 
 const api = {LeagueError, YSTAT, OBJECTIVES, ELIG_FALLBACK, normalizeSettings, objectiveFor, slotFits, makeModel,
   dailyStarts, lineFor, computeBoard, oddsLabel, isoAddDays, ndtr, SOURCES, HORIZONS, Q_PLAY, isOut, isDoubt,
-  gameRanges, reality};
+  gameRanges, reality, backtest, avFit, avPlayer, SPREAD};
 if (typeof module!=="undefined" && module.exports) module.exports = api;
 else root.SB = api;
 })(typeof window!=="undefined" ? window : globalThis);
@@ -3346,10 +3584,26 @@ function renderBars(B){
   }).join("") + `<div class="wplan-note">${lab ? `${isR?"Season plan":HLONG[h]+" plan"}: ${lab.anySet ? `solid = your call, dashed = the board's suggestion${isR?"":` · <a href="#" data-wreset="${h}">back to the suggestion</a>`}` : "the board's suggestion"} · click a label to change it${isR?"":" · starts over each week"}. ` : ""}Click a category for ${S.tab==="players"?"the free agents who raise it":"trades and pickups that raise it"}.${isR?" The thin line under a bar runs from a bad case to a good case for injuries and form.":""}</div>${isR?gamesSetLine(B):""}`;
 }
 /* ---------- model vs results: what the board expects next to what has happened ---------- */
+/* Backtest on finished weeks (core backtest()): the current model and the old one, once per pull. About a second, so the panel draws first and fills this in. */
+let BT = {key:null, R:null};
+function backtestFor(B){
+  const snap = D.snaps[S.cur], key = [S.cur, snap && snap.ts, JSON.stringify(D.settings[S.cur]||null).length].join("|");
+  if (BT.key===key) return BT.R;
+  let R = null;
+  try { const now = SB.backtest(B.league, snap, {}); if (now){ const old = SB.backtest(B.league, snap, {avail:false, spread:1}); R = {now, old}; } } catch(e){ console.error(e); }
+  BT = {key, R}; return R;
+}
+function backtestLine(B){
+  const snap = D.snaps[S.cur], key = [S.cur, snap && snap.ts, JSON.stringify(D.settings[S.cur]||null).length].join("|");
+  if (BT.key!==key){ setTimeout(()=>{ const C = CACHE.board; if (C && !C.pts){ backtestFor(C); $("real-bt").innerHTML = backtestLine(C); } }, 30); return "Checking the board against past weeks…"; }
+  const R = BT.R; if (!R) return snap && snap.gamelog ? "" : "The next pull adds each player's game log, and the board checks itself against past weeks from it.";
+  const n = R.now, o = R.old, f = x => x.toFixed(2), half = B.league.cats.length/2;
+  return `Checked on ${n.weeks} finished week${n.weeks>1?"s":""}, using only what was known before each week: the board's expected categories were off by <b>${f(n.mae)}</b> a week per team (old board ${f(o.mae)}, guessing ${half} for every team ${f(n.naive)}). Games played: it expected ${Math.round(n.gamesExpected)}, players played ${n.gamesPlayed} (old board ${Math.round(o.gamesExpected)}).${n.me ? ` For you it expected ${f(n.me.expected)} a week and you won ${f(n.me.actual)}.` : ""}`;
+}
 function renderReality(B){
   const snap = D.snaps[S.cur], R = B && !B.pts ? SB.reality(B.league, snap, B) : null, P = $("realpanel");
-  if (!R){ P.hidden = !(B && !B.pts); if (!P.hidden){ $("real-line").textContent = "Standings and past weeks' results come with the next pull. Copy the season snippet again (under How to read this) and run it."; $("real-bars").innerHTML = $("real-teams").innerHTML = $("real-foot").textContent = ""; $("real-note").textContent = ""; $("real-teams-wrap").hidden = true; } return; }
-  P.hidden = false; $("real-teams-wrap").hidden = !R.teams.length;
+  if (!R){ P.hidden = !(B && !B.pts); if (!P.hidden){ $("real-line").textContent = "Standings and past weeks' results come with the next pull. Copy the season snippet again (under How to read this) and run it."; $("real-bars").innerHTML = $("real-teams").innerHTML = $("real-foot").textContent = $("real-bt").textContent = ""; $("real-note").textContent = ""; $("real-teams-wrap").hidden = true; } return; }
+  P.hidden = false; $("real-teams-wrap").hidden = !R.teams.length; $("real-bt").innerHTML = backtestLine(B);
   const pc = x => Math.round(x*100), m = R.meTeam, nc = B.league.cats.length;
   $("real-note").textContent = R.weeksPlayed ? `${R.weeksPlayed} finished week${R.weeksPlayed>1?"s":""}` : "";
   $("real-line").innerHTML = m && m.actual!=null && m.model!=null
@@ -3363,7 +3617,7 @@ function renderReality(B){
   }).join("") : "";
   $("real-teams").innerHTML = R.teams.slice().sort((a,b)=>(a.actualRank||99)-(b.actualRank||99)).map(t=>
     `<div class="rt${t.mine?" me":""}" title="${esc(`${t.team}: ${t.w}-${t.l}-${t.t}, ${t.actual!=null?t.actual.toFixed(2):"?"} categories a week (${t.actualRank?ord(t.actualRank):"?"}). The board expects ${t.model!=null?t.model.toFixed(2):"?"} (${t.modelRank?ord(t.modelRank):"?"}).`)}"><span class="nm">${esc(t.team)}</span><span class="track">${t.actual!=null?`<i class="fill" style="width:${(t.actual/nc*100).toFixed(1)}%;background:${t.mine?"var(--win-strong)":"var(--mid)"}"></i>`:""}${t.model!=null?mk(t.model/nc):""}</span><span class="mono">${t.actual!=null?t.actual.toFixed(1):"—"} · ${t.model!=null?t.model.toFixed(1):"—"}</span></div>`).join("");
-  $("real-foot").textContent = `Bars are what happened (a tie counts half); the black mark is the board's number for an average week, for rosters as they stand now, with injured players counted at what they'd give once back.${R.unmatched.length?` No results matched ${R.unmatched.join(", ")}.`:""}${m && R.weeksPlayed && R.weeksPlayed<Math.round(m.weeks) ? ` Category results cover ${R.weeksPlayed} of ${Math.round(m.weeks)} weeks.` : ""}`;
+  $("real-foot").textContent = `Bars are what happened (a tie counts half); the black mark is the board's number for an average week from here on, for rosters as they stand now, with each player's chance of playing taken from his games so far.${R.unmatched.length?` No results matched ${R.unmatched.join(", ")}.`:""}${m && R.weeksPlayed && R.weeksPlayed<Math.round(m.weeks) ? ` Category results cover ${R.weeksPlayed} of ${Math.round(m.weeks)} weeks.` : ""}`;
 }
 /* what the loaded move involves, under the bars */
 function renderMoveNote(B, ev){
@@ -3634,7 +3888,7 @@ function hv(B, r, h, kind){
   if (kind==="fa" && r.drop[h] && !r.pinned) sub.push(`<span class="sub2">for ${esc(last(r.drop[h]))}</span>`);
   if (r.ifBack && r.ifBack[h]!=null) sub.push(`<span class="sub2 back" title="value if he were playing">if back ${fv(B,r.ifBack[h])}${r.ifBackDrop&&kind!=="fa"?` (for ${esc(last(r.ifBackDrop))})`:""}</span>`);
   if (kind==="ro" && r.carry && !r.carry.ilSlot && r.carry[h]!=null) sub.push(`<span class="sub2 cost" title="what his roster spot would be worth with the best free agent in it${r.carry.with?` (this week: ${esc(r.carry.with)})`:""}">spot ${fv(B,r.carry[h])}</span>`);
-  if (h==="ros") sub.push(`<span class="sub2" title="Yahoo's projected games left">~${r.rosInfo.gp} gp</span>`);
+  if (h==="ros") sub.push(`<span class="sub2" title="${esc(r.rosInfo.src==="box scores" ? `games left the board expects, from how often he's played so far (${r.rosInfo.lo}–${r.rosInfo.hi}; Yahoo projects ${r.rosInfo.yahoo})` : r.rosInfo.src==="you" ? "games left you set" : "Yahoo's projected games left")}">~${r.rosInfo.gp} gp</span>`);
   else if (h==="next") sub.push(B.onIL(r) ? `<span class="sub2" title="in an IL slot, so none of his games count until you move him to an active slot">IL · ${(r.g.next||[]).length} g</span>` : `<span class="sub2">${r.starts[h].of} g</span>`);
   const title = kind==="fa" ? (r.drop[h] ? `${r.pinned?"your swap":"best swap"}: add ${r.name}, drop ${r.drop[h]}` : "plain add into an open spot") : "with him minus without him (spot left empty)";
   return `<td class="hv" title="${esc(title)}"><span class="v ${cls(B,v)}">${fv(B,v)}</span>${sub.join("")}</td>`;
@@ -3797,6 +4051,8 @@ async function mirror(){
       catBands: B.pts ? null : Object.fromEntries(Object.entries(B.bands().cats).map(([k,v])=>[k, {bad:r3(v.lo), typical:r3(v.mid), good:r3(v.hi)}])),
       /* what the board expects next to the standings and finished weeks' results (see reality() in the core) */
       modelVsResults: (()=>{ const R = SB.reality(B.league, D.snaps[S.cur], B); return R ? JSON.parse(JSON.stringify(R, (k,v)=>typeof v==="number" ? r3(v) : v)) : null; })(),
+      /* backtest on finished weeks: expected vs won categories per team-week, now and with the old model (see backtest() in the core) */
+      backtest: B.pts ? null : (()=>{ const R = backtestFor(B); if (!R) return null; const pick = x => ({weeks:x.weeks, teamWeeks:x.n, offByCatsPerWeek:r3(x.mae), guessingHalf:r3(x.naive), oddsScore:r3(x.brier), gamesExpected:Math.round(x.gamesExpected), gamesPlayed:x.gamesPlayed, me:x.me ? {expected:r3(x.me.expected), won:r3(x.me.actual)} : null}); return {now:pick(R.now), oldModel:pick(R.old)}; })(),
       gamesOverrides: gamesFor(S.cur),
       /* Trades: the idea list as shown (rest of season; perCat in percentage points of odds) */
       ideas: B.pts ? null : (()=>{ const {rows, o} = ideaRows(B), nm = k => k ? ((rowOf(B,k)||{}).name || null) : null;
