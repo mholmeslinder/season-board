@@ -941,6 +941,16 @@ table.needs tr.picked td.nm{font-weight:600}
         labels.forEach(function(lb,i){ if(i&&lb&&/\//.test(r.cells[i])) tot[lb]=r.cells[i].replace(/,/g,'').split('/').map(Number); });
         var sc=scoreIx>=0?parseFloat(r.cells[scoreIx]):NaN;
         out.teams[r.id]={id:r.id, team:r.team, opp:o.team, oppId:o.id, w:n.w, l:n.l, t:n.t, score:isNaN(sc)?null:sc, cats:cats, tot:tot}; });
+      /* who was on each roster that week: the players table (#statTable…) shows both teams side by side, each half
+         starting with the slot and the player ("Name … NBA - POS"). Left half is the first team in the totals table. */
+      var pt=doc.querySelector('table[id^="statTable"]');
+      if(pt){ var half=[[],[]];
+        [].slice.call(pt.querySelectorAll('tbody tr')).forEach(function(tr){ var c=[].slice.call(tr.children), ps=[];
+          c.forEach(function(td,i){ if(td.querySelector('a[href*="/players/"]')) ps.push(i); });
+          ps.slice(0,2).forEach(function(i,k){ var td=c[i], a=[].slice.call(td.querySelectorAll('a[href*="/players/"]')).find(function(x){return RES.txt(x);}),
+              m=RES.txt(td).match(/\b([A-Z]{2,4}) - ([A-Z,]+)\s*$/), slot=RES.txt(c[i-1]);
+            if(a) half[ps.length===2?k:(i<c.length/2?0:1)].push([RES.txt(a), m?m[1]:'', slot]); }); });
+        rows.forEach(function(r,k){ if(half[k].length) out.teams[r.id].roster=half[k]; }); }
       var ts=Object.keys(out.teams).map(function(i){return out.teams[i];});
       if(!shaded&&ts.some(function(t){return t.score>0;})) return {err:"the page doesn't mark who won each category any more"};
       if(ts.some(function(t){return t.score!=null&&t.score!==t.w;})) out.mismatch=true;
@@ -997,11 +1007,13 @@ table.needs tr.picked td.nm{font-weight:600}
     else { try{ localStorage.setItem(CK, JSON.stringify(cache)); espnStat.store='localstorage'; }catch(e){ espnStat.store='none'; } }
     var ids=Object.keys(cache.games).sort(function(a,b){return cache.games[a].d<cache.games[b].d?-1:cache.games[a].d>cache.games[b].d?1:0;});
     var start=ids.length?cache.games[ids[0]].d:today, through=ids.length?cache.games[ids[ids.length-1]].d:null, s0=Date.parse(start+'T12:00:00Z');
-    var g={}, ath={};
-    ids.forEach(function(id){var G=cache.games[id], dd=Math.round((Date.parse(G.d+'T12:00:00Z')-s0)/864e5);
-      G.r.forEach(function(r){(g[r[0]]=g[r[0]]||[]).push([dd].concat(r.slice(1))); if(cache.ath[r[0]]) ath[r[0]]=cache.ath[r[0]];});});
+    var g={}, ath={}, tg={};
+    ids.forEach(function(id){var G=cache.games[id], dd=Math.round((Date.parse(G.d+'T12:00:00Z')-s0)/864e5), tc={};
+      G.r.forEach(function(r){(g[r[0]]=g[r[0]]||[]).push([dd].concat(r.slice(1))); if(cache.ath[r[0]]){ ath[r[0]]=cache.ath[r[0]]; var t0=cache.ath[r[0]][1]; tc[t0]=(tc[t0]||0)+1; }});
+      /* the two teams in this game: the two most common teams among its players (a player traded since counts for his new team) */
+      Object.keys(tc).sort(function(a,b){return tc[b]-tc[a];}).slice(0,2).forEach(function(t0){ if(tc[t0]>=3) (tg[t0]=tg[t0]||[]).push(dd); });});
     espnStat.cached=ids.length-espnStat.fetched;
-    return {season:year, start:start, through:through, games:ids.length, ath:ath, g:g};
+    return {season:year, start:start, through:through, games:ids.length, ath:ath, g:g, tg:tg};
   };
 
   try{
@@ -1183,6 +1195,17 @@ table.needs tr.picked td.nm{font-weight:600}
     /* per-game ranges from the ESPN box scores; if ESPN failed, the snapshot still goes out without them */
     var ranges=null;
     if(E){ try{ ranges=buildRanges(E, players, rosteredKeys, etDay(Date.now())); }catch(e){ espnErr=String(e&&e.message||e); } }
+    /* every listed player's games this season, one line each, from the same box scores: [day, minutes, fgm, fga, ftm,
+       fta, tpm, pts, reb, ast, stl, blk, to], day counted from gamelogMeta.start; and each NBA team's game days. The
+       board uses them for how often each player actually plays (and for checking its own odds against past weeks). */
+    var gamelog=null, gamelogMeta=null, teamGames=null;
+    if(E){ try{
+      var gIdx=nameIndex(E.ath), tDay0=Math.round((Date.parse(etDay(Date.now())+'T12:00:00Z')-Date.parse(E.start+'T12:00:00Z'))/864e5);
+      gamelog={}; Object.keys(players).forEach(function(key){ var p=players[key], mt=matchName(p.name, p.nba, gIdx); if(!mt.id) return;
+        gamelog[key]=(E.g[mt.id]||[]).filter(function(x){return x[0]<=tDay0;}).map(function(x){return [x[0], Math.round(x[12]||0)].concat(x.slice(1,12));}); });
+      teamGames={}; Object.keys(E.tg||{}).forEach(function(t0){ teamGames[t0]=E.tg[t0].filter(function(d){return d<=tDay0;}).sort(function(a,b){return a-b;}); });
+      gamelogMeta={v:1, start:E.start, through:E.through, cols:['day','min','fgm','fga','ftm','fta','tpm','pts','reb','ast','stl','blk','to']};
+    }catch(e){ gamelog=null; teamGames=null; gamelogMeta=null; } }
     /* standings (already on the league page) and every finished week's category results, one matchup page per
        pairing. A week is kept in this browser once Yahoo's stat corrections are in (two days after it ends), so most
        runs read no extra pages; the runs just after a week ends read that week's pages (half the number of teams). */
@@ -1190,7 +1213,7 @@ table.needs tr.picked td.nm{font-weight:600}
     try{ standings=RES.standings(home,lid); }catch(e){}
     if(!standings) resWarn.push("The standings table wasn't on the league page, so this pull has no standings.");
     if(wk&&+wk>1){
-      var RK='seasonboard.results.v1.'+lid, rc=null; try{ rc=await kvGet(RK); }catch(e){}
+      var RK='seasonboard.results.v2.'+lid, rc=null; try{ rc=await kvGet(RK); }catch(e){}
       if(!rc||rc.season!==season) rc={season:season, weeks:{}};
       var order=(standings||[]).map(function(r){return r.id;}); tids.forEach(function(i){ if(order.indexOf(i)<0) order.push(i); });
       var stopRes=null, mism=[];
@@ -1230,7 +1253,7 @@ table.needs tr.picked td.nm{font-weight:600}
     var out=JSON.stringify({kind:'season',v:4,ts:Date.now(),leagueId:lid,me:me,week:{n:wk?+wk:null,days:days},today:today,
       sources:SOURCES, statOrder:['gp','fgm','fga','ftm','fta','tpm','pts','reb','ast','stl','blk','to'],
       rosters:rosters,fa:fa,skippedSources:skipped,requests:nreq,yahooPages:ycount,statsFrom:statsFrom,prevFrom:prevFrom,players:players,sched:sched,started:started,opp:opp,teamDef:teamDef,matchup:matchup,
-      schedTbd:SC.tbd, ranges:ranges, espnRun:espnStat, standings:standings, results:results, resultsRun:resStat, pullWarnings:pullWarnings});
+      schedTbd:SC.tbd, ranges:ranges, espnRun:espnStat, standings:standings, results:results, resultsRun:resStat, gamelog:gamelog, gamelogMeta:gamelogMeta, teamGames:teamGames, pullWarnings:pullWarnings});
     window.__seasonSnap=out;
     console.log('Yahoo pages loaded: '+nreq+' ('+Object.keys(ycount).map(function(k){return k+' '+ycount[k];}).join(', ')+'); season and recent stats from '+statsFrom+'; last season from '+prevFrom);
     console.log('Season snapshot v4:', Object.keys(players).length, 'players,', ranges?(Object.keys(ranges.p).length+' with per-game ranges from '+ranges.games+' ESPN games'):'no ranges', '·', Math.round(out.length/1024)+' KB');
@@ -1518,11 +1541,13 @@ table.needs tr.picked td.nm{font-weight:600}
     else { try{ localStorage.setItem(CK, JSON.stringify(cache)); espnStat.store='localstorage'; }catch(e){ espnStat.store='none'; } }
     var ids=Object.keys(cache.games).sort(function(a,b){return cache.games[a].d<cache.games[b].d?-1:cache.games[a].d>cache.games[b].d?1:0;});
     var start=ids.length?cache.games[ids[0]].d:today, through=ids.length?cache.games[ids[ids.length-1]].d:null, s0=Date.parse(start+'T12:00:00Z');
-    var g={}, ath={};
-    ids.forEach(function(id){var G=cache.games[id], dd=Math.round((Date.parse(G.d+'T12:00:00Z')-s0)/864e5);
-      G.r.forEach(function(r){(g[r[0]]=g[r[0]]||[]).push([dd].concat(r.slice(1))); if(cache.ath[r[0]]) ath[r[0]]=cache.ath[r[0]];});});
+    var g={}, ath={}, tg={};
+    ids.forEach(function(id){var G=cache.games[id], dd=Math.round((Date.parse(G.d+'T12:00:00Z')-s0)/864e5), tc={};
+      G.r.forEach(function(r){(g[r[0]]=g[r[0]]||[]).push([dd].concat(r.slice(1))); if(cache.ath[r[0]]){ ath[r[0]]=cache.ath[r[0]]; var t0=cache.ath[r[0]][1]; tc[t0]=(tc[t0]||0)+1; }});
+      /* the two teams in this game: the two most common teams among its players (a player traded since counts for his new team) */
+      Object.keys(tc).sort(function(a,b){return tc[b]-tc[a];}).slice(0,2).forEach(function(t0){ if(tc[t0]>=3) (tg[t0]=tg[t0]||[]).push(dd); });});
     espnStat.cached=ids.length-espnStat.fetched;
-    return {season:year, start:start, through:through, games:ids.length, ath:ath, g:g};
+    return {season:year, start:start, through:through, games:ids.length, ath:ath, g:g, tg:tg};
   };
 
   try{
