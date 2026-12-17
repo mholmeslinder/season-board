@@ -101,6 +101,17 @@ h1{margin:0; font-size:17px; font-weight:600; letter-spacing:-.01em}
 .tick{position:absolute; z-index:3; top:-1px; bottom:-1px; left:50%; width:2px; background:var(--ink); opacity:.4}
 .ghost{position:absolute; z-index:4; top:2px; bottom:2px; width:3px; border-radius:2px; background:var(--ink); opacity:0; transition:left .15s ease, opacity .15s ease}
 .ghost.on{opacity:.85}
+.mk{position:absolute; z-index:3; top:-2px; bottom:-2px; width:3px; margin-left:-1.5px; border-radius:1px; background:var(--ink); opacity:.85}
+#realpanel{margin-top:12px}
+.realline{font-size:12.5px; color:var(--ink-2); margin-top:6px; line-height:1.45}
+.realline b{color:var(--ink); font-weight:600}
+.realteams{margin-top:8px; font-size:11.5px; color:var(--ink-3)}
+.realteams summary{cursor:pointer}
+.rt{display:grid; grid-template-columns:minmax(0,140px) 1fr 64px; gap:8px; align-items:center; padding:2px 0; color:var(--ink-2)}
+.rt .nm{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.rt.me .nm{font-weight:600; color:var(--ink)}
+.rt .track{height:12px}
+.rt .mono{text-align:right}
 .bar .val{text-align:right; font-size:12.5px; font-weight:500}
 .bar .delta{display:block; font-size:10.5px; line-height:1.2; color:var(--ink-3)}
 .legend{display:flex; gap:16px; flex-wrap:wrap; margin-top:14px; padding-top:12px; border-top:1px solid var(--rule); font-size:11.5px; color:var(--ink-3)}
@@ -569,6 +580,13 @@ table.needs tr.picked td.nm{font-weight:600}
         <div class="bars" id="bars"></div>
         <div class="movenote" id="movenote" hidden></div>
       </section>
+      <section class="panel" id="realpanel" hidden>
+        <div class="panel-head"><h2>Model vs results</h2><span class="note" id="real-note"></span></div>
+        <div class="realline" id="real-line"></div>
+        <div class="bars" id="real-bars"></div>
+        <details class="realteams" id="real-teams-wrap"><summary>All teams: categories a week so far · board</summary><div id="real-teams"></div></details>
+        <div class="wplan-note" id="real-foot"></div>
+      </section>
     </aside>
     <div class="maincol">
       <section class="panel" data-pane="week">
@@ -710,7 +728,8 @@ table.needs tr.picked td.nm{font-weight:600}
   /* Season Board: season snapshot v4. Run in DevTools on any page of your Yahoo league.
      From Yahoo's own pages: every roster's slots and injury tags, the top free agents and waivers, this week's
      matchup and banked stats, next week's opponent, Yahoo's rest-of-season projection, and last season's stats
-     (kept in this browser for a week, so most runs skip them).
+     (kept in this browser for a week, so most runs skip them), the standings, and every finished week's category
+     results (kept in this browser once final, so most runs read no extra pages for them).
      From ESPN (public, no sign-in): the NBA schedule, and this season's box scores, which stay in this browser.
      The box scores give each player's season, last 14 and last 30 day averages and single-game ranges, worked out
      here; only those numbers go into the paste. If ESPN fails, those stats come from Yahoo's pages as before.
@@ -870,6 +889,67 @@ table.needs tr.picked td.nm{font-weight:600}
   };
   /*<CORE*/
 
+  /*RESULTS>  league standings and finished weeks' category results from Yahoo's pages, as pure functions on a parsed
+     page (the tests run this block on its own). Standings come from the table on the league's home page; a week's
+     results come from that week's matchup page, where Yahoo shades the winner's cell in each category (a tie shades
+     neither) and the last column is each team's score. */
+  var RES={
+    txt:function(e){return (e&&e.textContent||'').replace(/\s+/g,' ').trim();},
+    teamId:function(a,lid){var m=a&&(a.getAttribute('href')||'').match(new RegExp('/nba/'+lid+'/(\\d+)/?$')); return m?+m[1]:null;},
+    /* a row's link to a team: Yahoo puts the logo and the name in separate links, so take the one with text */
+    link:function(tr,lid){var as=[].slice.call(tr.querySelectorAll('a[href]')).filter(function(a){return RES.teamId(a,lid);}); return as.find(function(a){return RES.txt(a);})||as[0]||null;},
+    /* a M/D date in the season that started in year s0 (October to June) */
+    iso:function(s0,mo,da){return (mo>=8?s0:s0+1)+'-'+String(mo).padStart(2,'0')+'-'+String(da).padStart(2,'0');},
+    standings:function(doc,lid){
+      var tbl=doc.querySelector('#standingstable'); if(!tbl) return null;
+      var H=[].slice.call(tbl.querySelectorAll('thead th')).map(RES.txt), ix=function(re){for(var i=0;i<H.length;i++) if(re.test(H[i])) return i; return -1;};
+      var iR=ix(/^Rank$/i), iW=ix(/^W-L-T$/i), iP=ix(/^Pct$/i), iG=ix(/^GB$/i), iL=ix(/^Last Week$/i); if(iW<0) return null;
+      var wlt=function(s){var p=String(s||'').split('-').map(Number); return p.length>=2&&!p.some(isNaN)?{w:p[0],l:p[1],t:p[2]||0}:null;};
+      var rows=[];
+      [].slice.call(tbl.querySelectorAll('tbody tr')).forEach(function(tr){
+        var c=[].slice.call(tr.children), a=RES.link(tr,lid), id=RES.teamId(a,lid), r=wlt(RES.txt(c[iW])); if(!id||!r) return;
+        rows.push({rank:iR>=0?(parseInt(RES.txt(c[iR]),10)||null):rows.length+1, id:id, team:RES.txt(a), w:r.w, l:r.l, t:r.t,
+          pct:iP>=0?(parseFloat(RES.txt(c[iP]))||0):null, gb:iG>=0?RES.txt(c[iG]):null, last:iL>=0?wlt(RES.txt(c[iL])):null});
+      });
+      return rows.length?rows:null;
+    },
+    /* one week's matchup page -> {week, days, cols, teams:{id:{id, team, opp, oppId, w, l, t, score, cats:{label:'w'|'l'|'t'}, tot}}},
+       {bye:true} for a team with no opponent, or {err} when the page isn't what's expected */
+    week:function(doc,lid,s0){
+      var hd=function(t){return [].slice.call(t.querySelectorAll('thead th'));};
+      var tbl=[].slice.call(doc.querySelectorAll('table')).find(function(t){var h=hd(t); return h.length>3&&RES.txt(h[0])==='Team'&&t.querySelector('tbody a[href]');});
+      if(!tbl) return {err:"no team totals table on the page"};
+      var H=hd(tbl), labels=H.map(RES.txt), titles=H.map(function(th){return th.getAttribute('title')||'';});
+      var trs=[].slice.call(tbl.querySelectorAll('tbody tr')).filter(function(tr){return RES.link(tr,lid);});
+      if(trs.length===1) return {bye:true, id:RES.teamId(RES.link(trs[0],lid),lid)};
+      if(trs.length!==2) return {err:'expected 2 teams in the totals table, found '+trs.length};
+      var rows=trs.map(function(tr){var c=[].slice.call(tr.children), a=RES.link(tr,lid);
+        return {id:RES.teamId(a,lid), team:RES.txt(a), cells:c.map(RES.txt), sel:c.map(function(td){return /(^|\s)Bg-selected(\s|$)/.test(td.getAttribute('class')||'');})};});
+      var cols=[], scoreIx=-1;
+      labels.forEach(function(l,i){ if(!i) return; if(!l){ scoreIx=i; return; } if(/\//.test(rows[0].cells[i]+rows[1].cells[i])) return; cols.push(i); });
+      if(!cols.length) return {err:'no category columns in the totals table'};
+      var text=RES.txt(doc.body), wm=text.match(/Week (\d+) stats may change/), out={week:wm?+wm[1]:null, days:[], cols:cols.map(function(i){return {label:labels[i], title:titles[i]};}), teams:{}};
+      /* the week's days: the date links on the page, else the "Totals Mon 11/30 Tue 12/1 ..." row */
+      [].slice.call(doc.querySelectorAll('a[href*="date="]')).forEach(function(a){var m=(a.getAttribute('href')||'').match(/date=(\d{4}-\d\d-\d\d)/); if(m&&out.days.indexOf(m[1])<0) out.days.push(m[1]);});
+      if(!out.days.length){ var tx=text.slice(Math.max(0,text.search(/Totals/))), re=/(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s*(\d{1,2})\/(\d{1,2})/g, mm, prev=null;
+        while((mm=re.exec(tx))){ var d=RES.iso(s0,+mm[1],+mm[2]); if(prev&&d!==RES.next(prev)) break; if(out.days.indexOf(d)<0) out.days.push(d); prev=d; } }
+      out.days.sort();
+      var shaded=false;
+      rows.forEach(function(r,k){ var o=rows[1-k], cats={}, tot={}, n={w:0,l:0,t:0};
+        cols.forEach(function(i){ var a=r.sel[i], b=o.sel[i]; if(a||b) shaded=true; var x=a&&!b?'w':b&&!a?'l':'t'; cats[labels[i]]=x; n[x]++;
+          var v=parseFloat(r.cells[i].replace(/,/g,'')); tot[labels[i]]=isNaN(v)?null:v; });
+        labels.forEach(function(lb,i){ if(i&&lb&&/\//.test(r.cells[i])) tot[lb]=r.cells[i].replace(/,/g,'').split('/').map(Number); });
+        var sc=scoreIx>=0?parseFloat(r.cells[scoreIx]):NaN;
+        out.teams[r.id]={id:r.id, team:r.team, opp:o.team, oppId:o.id, w:n.w, l:n.l, t:n.t, score:isNaN(sc)?null:sc, cats:cats, tot:tot}; });
+      var ts=Object.keys(out.teams).map(function(i){return out.teams[i];});
+      if(!shaded&&ts.some(function(t){return t.score>0;})) return {err:"the page doesn't mark who won each category any more"};
+      if(ts.some(function(t){return t.score!=null&&t.score!==t.w;})) out.mismatch=true;
+      return out;
+    },
+    next:function(iso){var d=new Date(iso+'T12:00:00Z'); d.setUTCDate(d.getUTCDate()+1); return d.toISOString().slice(0,10);}
+  };
+  /*<RESULTS*/
+
   /* ---------- ESPN box scores, kept in this browser (IndexedDB, else localStorage) ---------- */
   var ESPN='https://site.api.espn.com/apis/site/v2/sports/basketball/nba/', CK='seasonboard.espn.v1';
   var espnStat={days:0, fetched:0, cached:0, failed:0, store:'none'};
@@ -931,10 +1011,9 @@ table.needs tr.picked td.nm{font-weight:600}
     var my=[].slice.call(home.querySelectorAll('a')).find(function(a){return /My Team/.test(a.textContent)&&new RegExp('/nba/'+lid+'/\\d+').test(a.getAttribute('href')||'');});
     var myId=my?(my.getAttribute('href').match(/\/(\d+)\/?$/)||[])[1]:null;
     var mu=await get(base+'/matchup','league'); var mt=mu.body.innerText.replace(/\s+/g,' ');
-    var wk=(mt.match(/Week (\d+)/)||[])[1]; var yr=new Date().getFullYear(), days=[];
+    var wk=(mt.match(/Week (\d+)/)||[])[1]; var yr=new Date().getFullYear(), days=[], S0=(new Date().getMonth()>=8?yr:yr-1);
     (mt.slice(Math.max(0,mt.search(/Live Totals/))).match(/(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{1,2})\/(\d{1,2})/g)||[]).forEach(function(s){
-      var p=s.split(' ')[1].split('/'), mo=+p[0], da=+p[1], y=(mo<7&&new Date().getMonth()>=8)?yr+1:yr;
-      var iso=y+'-'+String(mo).padStart(2,'0')+'-'+String(da).padStart(2,'0'); if(days.indexOf(iso)<0)days.push(iso);});
+      var p=s.split(' ')[1].split('/'), iso=RES.iso(S0,+p[0],+p[1]); if(days.indexOf(iso)<0)days.push(iso);});
 
     /* rosters: slots + tags */
     var rosters={}, me=null, misses=0, oppId=null, teamById={};
@@ -1104,6 +1183,41 @@ table.needs tr.picked td.nm{font-weight:600}
     /* per-game ranges from the ESPN box scores; if ESPN failed, the snapshot still goes out without them */
     var ranges=null;
     if(E){ try{ ranges=buildRanges(E, players, rosteredKeys, etDay(Date.now())); }catch(e){ espnErr=String(e&&e.message||e); } }
+    /* standings (already on the league page) and every finished week's category results, one matchup page per
+       pairing. A week is kept in this browser once Yahoo's stat corrections are in (two days after it ends), so most
+       runs read no extra pages; the runs just after a week ends read that week's pages (half the number of teams). */
+    var standings=null, results={}, resWarn=[], resStat={pages:0, cached:0, store:'none'};
+    try{ standings=RES.standings(home,lid); }catch(e){}
+    if(!standings) resWarn.push("The standings table wasn't on the league page, so this pull has no standings.");
+    if(wk&&+wk>1){
+      var RK='seasonboard.results.v1.'+lid, rc=null; try{ rc=await kvGet(RK); }catch(e){}
+      if(!rc||rc.season!==season) rc={season:season, weeks:{}};
+      var order=(standings||[]).map(function(r){return r.id;}); tids.forEach(function(i){ if(order.indexOf(i)<0) order.push(i); });
+      var stopRes=null, mism=[];
+      for(var w0=1; w0<+wk && !stopRes; w0++){
+        var have=rc.weeks[w0]; if(have&&have.final){ results[w0]=have; resStat.cached++; continue; }
+        stamp('results, week '+w0+'…');
+        var W0={week:w0, days:[], final:false, teams:{}}, seen={}, bad=null;
+        for(var k0=0; k0<order.length && !bad; k0++){ var id0=order[k0]; if(seen[id0]) continue;
+          try{ var R=RES.week(await get(base+'/matchup?week='+w0+'&mid1='+id0,'results'), lid, season); resStat.pages++;
+            if(R.err) bad=R.err;
+            else if(R.bye) seen[id0]=1;
+            else if(R.week&&R.week!==w0) bad='asked for week '+w0+' but the page shows week '+R.week;
+            else { if(!W0.days.length) W0.days=R.days; if(R.mismatch) mism.push(w0);
+              Object.keys(R.teams).forEach(function(i){ seen[i]=1; W0.teams[i]=R.teams[i]; }); seen[id0]=1; }
+          }catch(e){ bad=String(e&&e.message||e); stopRes=bad; }
+        }
+        if(bad){ if(have) results[w0]=have; resWarn.push('Week '+w0+' results '+(have?'are from an earlier run':'are missing')+": "+bad+'.'); continue; }
+        var last=W0.days[W0.days.length-1];
+        W0.final=last ? today0>=isoAdd(last,2) : w0<+wk-1;
+        results[w0]=W0; rc.weeks[w0]=W0;
+      }
+      for(var w1=1; w1<+wk; w1++) if(!results[w1]&&rc.weeks[w1]) results[w1]=rc.weeks[w1];   /* weeks after a failure: what an earlier run kept */
+      if(stopRes) resWarn.push('Stopped reading past weeks (a Yahoo page failed), so any later weeks not kept from an earlier run are missing from this pull; the next run tries again.');
+      if(mism.length) resWarn.push("Week "+mism.filter(function(x,i,a){return a.indexOf(x)===i;}).join(', ')+": a team's score on Yahoo doesn't match the categories marked won, so check those weeks on Yahoo.");
+      if(await kvPut(RK, rc)) resStat.store='indexeddb';
+      else resWarn.push("This browser couldn't keep past weeks' results, so every run reads all of them again (about "+Math.ceil(order.length/2)*(+wk-1)+' Yahoo pages).');
+    }
     var now=new Date(), today=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
     var fa=faOrder.map(function(k){var p=players[k];return {name:p.name,nba:p.nba,pos:p.pos,status:p.status,waiver:!!waiver[k]};});
     var pullWarnings=[];
@@ -1112,10 +1226,11 @@ table.needs tr.picked td.nm{font-weight:600}
     if(yahooFallback.length) pullWarnings.push(yahooFallback.length+' rostered player'+(yahooFallback.length>1?'s':'')+" didn't match an ESPN name, so their season stats come from Yahoo and they have no last 14/30 day stats or ranges: "+yahooFallback.map(function(k){return players[k]?players[k].name:k.split('|')[0];}).slice(0,6).join(', ')+(yahooFallback.length>6?'…':'')+'.');
     else if(espnStat.failed) pullWarnings.push(espnStat.failed+' ESPN box score fetch'+(espnStat.failed>1?'es':'')+' failed; the next run tries them again.');
     if(!espnErr&&espnStat.store==='none') pullWarnings.push("This browser couldn't keep the ESPN box scores, so the next run fetches the whole season again (slower, same result).");
+    resWarn.forEach(function(w){pullWarnings.push(w);});
     var out=JSON.stringify({kind:'season',v:4,ts:Date.now(),leagueId:lid,me:me,week:{n:wk?+wk:null,days:days},today:today,
       sources:SOURCES, statOrder:['gp','fgm','fga','ftm','fta','tpm','pts','reb','ast','stl','blk','to'],
       rosters:rosters,fa:fa,skippedSources:skipped,requests:nreq,yahooPages:ycount,statsFrom:statsFrom,prevFrom:prevFrom,players:players,sched:sched,started:started,opp:opp,teamDef:teamDef,matchup:matchup,
-      schedTbd:SC.tbd, ranges:ranges, espnRun:espnStat, pullWarnings:pullWarnings});
+      schedTbd:SC.tbd, ranges:ranges, espnRun:espnStat, standings:standings, results:results, resultsRun:resStat, pullWarnings:pullWarnings});
     window.__seasonSnap=out;
     console.log('Yahoo pages loaded: '+nreq+' ('+Object.keys(ycount).map(function(k){return k+' '+ycount[k];}).join(', ')+'); season and recent stats from '+statsFrom+'; last season from '+prevFrom);
     console.log('Season snapshot v4:', Object.keys(players).length, 'players,', ranges?(Object.keys(ranges.p).length+' with per-game ranges from '+ranges.games+' ESPN games'):'no ranges', '·', Math.round(out.length/1024)+' KB');
@@ -1183,6 +1298,9 @@ table.needs tr.picked td.nm{font-weight:600}
         cats.forEach(function(c){var st=c[3]>0?'winning':c[3]<0?'losing':'tied'; if(st==='winning')w++;else if(st==='losing')l++;else t++; rows.push([c[0],c[1],c[2],st]);});
         L=L.concat(['## This week'+(s.week&&s.week.n?' (week '+s.week.n+')':'')+' vs '+(mu.opp||'?'),'','Banked through '+(mu.through||'?')+': '+w+' won, '+l+' lost, '+t+' tied.',''],table(['Category','Me','Opponent','Now'],rows),['']); }
       if(mu.next&&mu.next.opp) L.push('Next week'+(mu.next.week?' (week '+mu.next.week+')':'')+' vs '+mu.next.opp+'.','');
+      if((s.standings||[]).length) L=L.concat(['## Standings',''],table(['Rank','Team','W-L-T','Last week'],s.standings.map(function(r){return [r.rank,r.team+(r.team===s.me?' (me)':''),r.w+'-'+r.l+'-'+r.t,r.last?r.last.w+'-'+r.last.l+'-'+r.last.t:''];})),['']);
+      var pw=Object.keys(s.results||{}).sort(function(x,y){return x-y;}).map(function(k){var W=s.results[k], m=null; Object.keys(W.teams||{}).forEach(function(i){if(W.teams[i].team===s.me)m=W.teams[i];}); return m&&[W.week,m.opp,m.w+'-'+m.l+'-'+m.t,Object.keys(m.cats).filter(function(c){return m.cats[c]==='l';}).join(', ')];}).filter(Boolean);
+      if(pw.length) L=L.concat(['## My finished weeks',''],table(['Week','Opponent','W-L-T','Lost'],pw),['']);
       var ro=(s.rosters||{})[s.me]||[];
       if(ro.length) L=L.concat(['## My roster',''],table(['Player','Team','Slot','Status'],ro.map(function(r){return [r.name,r.nba,r.slot,r.status];})),['']);
       if((s.pullWarnings||[]).length) L=L.concat(['## Warnings from the pull',''],s.pullWarnings.map(function(x){return '- '+x;}),['']);
@@ -1670,7 +1788,7 @@ function normalizeSettings(raw){
     const miss = need.filter(x=>!HAVE.has(x));
     if (miss.length){ unsupported.push(label); warnings.push(`${label} needs ${miss.map(k=>({tpa:"3PA"})[k]||k.toUpperCase()).join(" and ")}, which the snapshot doesn't carry yet, so it isn't projected.`); continue; }
     const dir = st.sort_order!=null ? (String(st.sort_order)==="0" ? -1 : 1) : (def.dir||1);
-    cats.push({id:+st.stat_id, key:def.key, label, kind:def.kind, stat:def.stat, num:def.num, den:def.den, binom:!!def.binom, dir});
+    cats.push({id:+st.stat_id, key:def.key, label, kind:def.kind, stat:def.stat, num:def.num, den:def.den, binom:!!def.binom, dir, disp:st.display_name||null, sname:st.name||null});
   }
   if (!pointsLg && !cats.length) throw new LeagueError("The settings list no categories the board can project.");
 
@@ -2650,9 +2768,51 @@ function gameRanges(league, snap, source){
     window: win==="l30" ? "last 30 days" : "this season", through:R.through||null};
 }
 
+/* ---------- model vs results ----------
+   What the board expects next to what has happened so far, so a model that flatters a roster shows it.
+   Per category (yours): weeks won in finished matchups from snap.results (a tie counts half), overall and in the
+   last 3 weeks, next to the board's rest-of-season odds for an average week against the league. Per team: categories
+   won per week from Yahoo's standings (ties half) next to the board's expected categories per average week, with
+   both ranks. The model rates rosters as they stand now (injured players at what they'd give once back); results
+   are what the players who actually played produced. */
+const CANON = {"3PTM":"3PM", "ST":"STL"};
+const canon = s => { const u = up(s); return CANON[u] || u; };
+function reality(league, snap, B){
+  if (!B || B.pts || !snap) return null;
+  const st = Array.isArray(snap.standings) ? snap.standings : [], res = snap.results || {};
+  const weeks = Object.keys(res).map(Number).filter(n=>n>0).sort((a,b)=>a-b).map(n=>res[n]).filter(W=>W && W.teams);
+  if (!st.length && !weeks.length) return null;
+  const nc = league.cats.length, me = B.me, r3 = x => x==null ? null : Math.round(x*1000)/1000;
+  const meId = (st.find(r=>r.team===me)||{}).id;
+  const mineIn = W => Object.values(W.teams).find(t=>t.team===me) || (meId!=null ? W.teams[meId] : null);
+  const colOf = (c, cols) => (cols||[]).find(x=>(c.disp && x.label===c.disp) || (c.sname && x.title===c.sname)) || (cols||[]).find(x=>canon(x.label)===canon(c.label)) || null;
+  const N = B.teamNeeds(me);
+  const played = weeks.map(W=>({W, m:mineIn(W)})).filter(x=>x.m);
+  const unmatched = [];
+  const cats = league.cats.map(c=>{
+    let w=0, l=0, t=0, n=0; const seq = [];
+    for (const {W, m} of played){ const col = colOf(c, W.cols); const x = col ? m.cats[col.label] : null;
+      if (x==null) continue; n++; if (x==="w") w++; else if (x==="l") l++; else t++; seq.push(x==="w" ? 1 : x==="t" ? .5 : 0); }
+    if (played.length && !n) unmatched.push(c.label);
+    const last = seq.slice(-3);
+    return {key:c.key, label:c.label, weeks:n, w, l, t, rate: n ? (w+t/2)/n : null, last3: last.length ? last.reduce((a,b)=>a+b,0)/last.length : null,
+      last3Weeks:last.length, model: N.probs ? N.probs[c.key] : null};
+  });
+  const teams = st.map(r=>{ const g = r.w+r.l+r.t, wk = g/nc, nm = B.teams[r.team] ? B.teamNeeds(r.team) : null;
+    return {team:r.team, id:r.id, mine:r.team===me, w:r.w, l:r.l, t:r.t, weeks: Math.round(wk*10)/10, actual: wk ? (r.w+r.t/2)/wk : null, model: nm ? nm.score : null, yahooRank:r.rank}; });
+  const rankBy = (k) => { const xs = teams.filter(x=>x[k]!=null).sort((a,b)=>b[k]-a[k]); xs.forEach((x,i)=>{ x[k+"Rank"] = i+1; }); };
+  rankBy("actual"); rankBy("model");
+  const meT = teams.find(x=>x.mine) || null;
+  const myWeeks = played.map(({W, m})=>({week:W.week, opp:m.opp, w:m.w, l:m.l, t:m.t, final:!!W.final}));
+  /* my own categories per week from the matchups (more exact than the standings when every week is there) */
+  const fromRes = played.length ? played.reduce((a,{m})=>a + m.w + m.t/2, 0)/played.length : null;
+  return {me, of: teams.length, weeksPlayed: played.length, lastWeek: weeks.length ? weeks[weeks.length-1].week : null,
+    meTeam: meT, fromResults: r3(fromRes), myWeeks, cats, teams, unmatched};
+}
+
 const api = {LeagueError, YSTAT, OBJECTIVES, ELIG_FALLBACK, normalizeSettings, objectiveFor, slotFits, makeModel,
   dailyStarts, lineFor, computeBoard, oddsLabel, isoAddDays, ndtr, SOURCES, HORIZONS, Q_PLAY, isOut, isDoubt,
-  gameRanges};
+  gameRanges, reality};
 if (typeof module!=="undefined" && module.exports) module.exports = api;
 else root.SB = api;
 })(typeof window!=="undefined" ? window : globalThis);
@@ -3053,7 +3213,7 @@ function render(){
   $("wbadge").hidden = !W.length; $("wbadge").textContent = W.length ? String(W.length) : "";
   $("gearbtn").title = W.length ? `Data and settings · ${W.length} note${W.length>1?"s":""} about this snapshot` : "Data and settings";
   const ev = move(B);
-  renderStrip(B); renderBars(B); renderMove(B, ev); renderTrades(B, ev); renderRoster(B); renderFA(B); hdrH();
+  renderStrip(B); renderBars(B); renderReality(B); renderMove(B, ev); renderTrades(B, ev); renderRoster(B); renderFA(B); hdrH();
 }
 
 function renderStrip(B){
@@ -3159,6 +3319,26 @@ function renderBars(B){
     const tip = `${c.label}: ${pc(v)}% to win it${H.opp?" against "+H.opp:isR?" in an average week against the league":""}${g?`, ${ord(g.rank)} of ${g.of} in the league`:""}${b?`; bad case ${pc(b.lo)}%, good case ${pc(b.hi)}% (the thin line)`:""}${wi?`; ${pc(a)}% with the move loaded`:""}.`;
     return `<div class="bar${l?" b"+l:""}" title="${esc(tip)}"><span class="cat">${name}${chip}</span><span class="track">${track}<i class="tick"></i></span><span class="val mono">${val}</span><span class="qty mono">${qty}</span></div>`;
   }).join("") + `<div class="wplan-note">${lab ? `${isR?"Season plan":HLONG[h]+" plan"}: ${lab.anySet ? `solid = your call, dashed = the board's suggestion${isR?"":` · <a href="#" data-wreset="${h}">back to the suggestion</a>`}` : "the board's suggestion"} · click a label to change it${isR?"":" · starts over each week"}. ` : ""}Click a category for ${S.tab==="players"?"the free agents who raise it":"trades and pickups that raise it"}.${isR?" The thin line under a bar runs from a bad case to a good case for injuries and form.":""}</div>${isR?gamesSetLine(B):""}`;
+}
+/* ---------- model vs results: what the board expects next to what has happened ---------- */
+function renderReality(B){
+  const snap = D.snaps[S.cur], R = B && !B.pts ? SB.reality(B.league, snap, B) : null, P = $("realpanel");
+  if (!R){ P.hidden = !(B && !B.pts); if (!P.hidden){ $("real-line").textContent = "Standings and past weeks' results come with the next pull. Copy the season snippet again (under How to read this) and run it."; $("real-bars").innerHTML = $("real-teams").innerHTML = $("real-foot").textContent = ""; $("real-note").textContent = ""; $("real-teams-wrap").hidden = true; } return; }
+  P.hidden = false; $("real-teams-wrap").hidden = !R.teams.length;
+  const pc = x => Math.round(x*100), m = R.meTeam, nc = B.league.cats.length;
+  $("real-note").textContent = R.weeksPlayed ? `${R.weeksPlayed} finished week${R.weeksPlayed>1?"s":""}` : "";
+  $("real-line").innerHTML = m && m.actual!=null && m.model!=null
+    ? `The board expects <b>${m.model.toFixed(1)}</b> categories a week from your roster (${ord(m.modelRank)} of ${R.of}). You've won <b>${m.actual.toFixed(1)}</b> a week so far (${ord(m.actualRank)}, ${m.w}-${m.l}-${m.t}).`
+    : "Your team isn't in the standings on this pull.";
+  const mk = x => x==null ? "" : `<i class="mk" style="left:${(Math.max(0,Math.min(1,x))*100).toFixed(1)}%"></i>`;
+  $("real-bars").innerHTML = R.weeksPlayed ? R.cats.map(c=>{
+    const v = c.rate;
+    const tip = `${c.label}: won ${c.w}, lost ${c.l}${c.t?`, tied ${c.t}`:""} of ${c.weeks} finished week${c.weeks===1?"":"s"}${c.last3!=null?`; last ${c.last3Weeks}: ${pc(c.last3)}%`:""}. The board gives ${c.model!=null?pc(c.model)+"%":"no odds"} for an average week against the league (the black mark).`;
+    return `<div class="bar" title="${esc(tip)}"><span class="cat">${esc(c.label)}</span><span class="track">${v!=null?`<i class="fill" style="width:${Math.max(v*100,1.5)}%;background:${colorFor(v)}"></i>`:""}${mk(c.model)}</span><span class="val mono">${c.weeks?`${c.w}-${c.l}${c.t?"-"+c.t:""}`:"—"}</span><span class="qty mono">${c.last3!=null?`last ${c.last3Weeks}: ${pc(c.last3)}% · `:""}board ${c.model!=null?pc(c.model)+"%":"—"}</span></div>`;
+  }).join("") : "";
+  $("real-teams").innerHTML = R.teams.slice().sort((a,b)=>(a.actualRank||99)-(b.actualRank||99)).map(t=>
+    `<div class="rt${t.mine?" me":""}" title="${esc(`${t.team}: ${t.w}-${t.l}-${t.t}, ${t.actual!=null?t.actual.toFixed(2):"?"} categories a week (${t.actualRank?ord(t.actualRank):"?"}). The board expects ${t.model!=null?t.model.toFixed(2):"?"} (${t.modelRank?ord(t.modelRank):"?"}).`)}"><span class="nm">${esc(t.team)}</span><span class="track">${t.actual!=null?`<i class="fill" style="width:${(t.actual/nc*100).toFixed(1)}%;background:${t.mine?"var(--win-strong)":"var(--mid)"}"></i>`:""}${t.model!=null?mk(t.model/nc):""}</span><span class="mono">${t.actual!=null?t.actual.toFixed(1):"—"} · ${t.model!=null?t.model.toFixed(1):"—"}</span></div>`).join("");
+  $("real-foot").textContent = `Bars are what happened (a tie counts half); the black mark is the board's number for an average week, for rosters as they stand now, with injured players counted at what they'd give once back.${R.unmatched.length?` No results matched ${R.unmatched.join(", ")}.`:""}${m && R.weeksPlayed && R.weeksPlayed<Math.round(m.weeks) ? ` Category results cover ${R.weeksPlayed} of ${Math.round(m.weeks)} weeks.` : ""}`;
 }
 /* what the loaded move involves, under the bars */
 function renderMoveNote(B, ev){
@@ -3590,6 +3770,8 @@ async function mirror(){
       teamNeeds: B.pts ? null : Object.fromEntries(Object.keys(B.teams).map(t=>{ const N = B.teamNeeds(t); return [t, {score:r3(N.score), probs: N.probs ? Object.fromEntries(Object.entries(N.probs).map(([k,v])=>[k, r3(v)])) : null}]; })),
       strategy: B.pts ? null : (()=>{ const st = strategy(B); return {labels:st.eff, userSet:st.user, suggested:Object.fromEntries(Object.entries(st.sug).map(([k,v])=>[k, {label:v.label, p:r3(v.p), rank:v.rank, of:v.of, oneTradeGain:r3(v.imp), note:v.note}])), secureFloor:B.SECURE_FLOOR, shown:!!S.planLabels}; })(),
       catBands: B.pts ? null : Object.fromEntries(Object.entries(B.bands().cats).map(([k,v])=>[k, {bad:r3(v.lo), typical:r3(v.mid), good:r3(v.hi)}])),
+      /* what the board expects next to the standings and finished weeks' results (see reality() in the core) */
+      modelVsResults: (()=>{ const R = SB.reality(B.league, D.snaps[S.cur], B); return R ? JSON.parse(JSON.stringify(R, (k,v)=>typeof v==="number" ? r3(v) : v)) : null; })(),
       gamesOverrides: gamesFor(S.cur),
       /* Trades: the idea list as shown (rest of season; perCat in percentage points of odds) */
       ideas: B.pts ? null : (()=>{ const {rows, o} = ideaRows(B), nm = k => k ? ((rowOf(B,k)||{}).name || null) : null;
