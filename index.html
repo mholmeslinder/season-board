@@ -3349,6 +3349,232 @@ let LOCALFULL = false;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify({prefs:S, data:D})); LOCALFULL = false; } catch(e){ LOCALFULL = true; try { localStorage.setItem(KEY, JSON.stringify({prefs:S})); } catch(_){} } };
 let PICK = {add:[], drop:[]}, CACHE = {key:null, board:null, err:null}, DB = null, DBREADY = false;
 const SAVEERR = {};   /* path -> why the last save there failed */
+/* ---------- player spread panel ----------
+   Tap a player's name anywhere on the board: a side panel shows how his numbers spread game to game, from the
+   pull's game log (snap.gamelog, one line per game he played: [day, min, fgm, fga, ftm, fta, tpm, pts, reb, ast,
+   stl, blk, to, tpa], columns named in snap.gamelogMeta.cols). Three views: how many games landed at each value
+   in each category, every game in order, and attempts behind makes. Compare puts a second player beside him.
+   Only facts from the box scores: no score, no pick. */
+let SP = {open:false, a:null, b:null, lg:null, sig:null};
+const SPWINS = {l30:"Last 30 days", season:"Season"};
+const SPWIN = () => SPWINS[S.spWin] ? S.spWin : "l30";
+const spISO = (start, d) => new Date(Date.parse(start+"T12:00:00Z") + d*864e5).toISOString().slice(0,10);
+const spDay = (start, iso) => Math.round((Date.parse(iso+"T12:00:00Z") - Date.parse(start+"T12:00:00Z"))/864e5);
+const spLast = n => String(n||"").split(" ").slice(-1)[0];
+const spF1 = x => x==null || !isFinite(x) ? "—" : (Math.round(x*10)/10).toFixed(1);
+/* the counting stats and makes/attempts pairs the game log can show */
+const SPSTAT = {min:"Minutes", fgm:"FGM", fga:"FGA", ftm:"FTM", fta:"FTA", tpm:"3PM", tpa:"3PA", pts:"PTS", reb:"REB", ast:"AST", stl:"STL", blk:"BLK", to:"TO"};
+const SPDEFAULT = [{key:"fg_pct",label:"FG%",kind:"ratio",num:"fgm",den:"fga",binom:true},{key:"ft_pct",label:"FT%",kind:"ratio",num:"ftm",den:"fta",binom:true},
+  {key:"tpm",label:"3PM",kind:"count",stat:"tpm"},{key:"pts",label:"PTS",kind:"count",stat:"pts"},{key:"reb",label:"REB",kind:"count",stat:"reb"},
+  {key:"ast",label:"AST",kind:"count",stat:"ast"},{key:"stl",label:"STL",kind:"count",stat:"stl"},{key:"blk",label:"BLK",kind:"count",stat:"blk"},
+  {key:"to",label:"TO",kind:"count",stat:"to",dir:-1}];
+
+/* one player's games in the window, and his team's games he missed, from the pull */
+function spData(snap, key, win){
+  if (!snap || !snap.gamelog || !snap.gamelogMeta) return {err:"nolog"};
+  const G = snap.gamelog, meta = snap.gamelogMeta, cols = meta.cols || ["day","min","fgm","fga","ftm","fta","tpm","pts","reb","ast","stl","blk","to"];
+  let gl = G[key];
+  if (!gl){ const nm = String(key).split("|")[0], ks = Object.keys(G).filter(k=>k.split("|")[0]===nm); if (ks.length===1) gl = G[ks[0]]; }
+  if (!gl) return {err:"nomatch"};
+  const ci = {}; cols.forEach((c,i)=>{ ci[c] = i; });
+  const tDay = spDay(meta.start, snap.today || meta.through), from = win==="l30" ? tDay-30 : -1e9;
+  const games = gl.filter(g=>g[0]>from && g[0]<=tDay).map(g=>{ const o = {day:g[0]}; for (const c of cols) if (c!=="day") o[c] = g[ci[c]]==null ? null : +g[ci[c]]; return o; });
+  /* his team's game days he didn't play: after his last game for another team (a trade), and only in the window */
+  const nba = String(key).split("|")[1] || "", TG = (snap.teamGames||{})[nba];
+  let miss = [];
+  if (TG){ const ts = new Set(TG), played = new Set(gl.map(g=>g[0]));
+    const foreign = gl.filter(g=>!ts.has(g[0])).map(g=>g[0]), after = foreign.length ? Math.max(...foreign) : -1e9;
+    miss = TG.filter(d=>d>from && d<=tDay && d>after && !played.has(d)); }
+  const items = games.map(g=>({day:g.day, g})).concat(miss.map(d=>({day:d, g:null}))).sort((a,b)=>a.day-b.day);
+  const hasTpa = cols.includes("tpa") && games.some(g=>g.tpa!=null);
+  return {games, items, miss:miss.length, teamGames:TG ? games.filter(g=>TG.includes(g.day)).length + miss.length : null, start:meta.start, hasTpa,
+    first:items.length ? spISO(meta.start, items[0].day) : null, lastDay:items.length ? spISO(meta.start, items[items.length-1].day) : null};
+}
+/* the league's categories the box scores can show; the rest are named as left out */
+function spCats(B, hasTpa){
+  const cats = B && B.league && B.league.cats && B.league.cats.length && !B.pts ? B.league.cats : SPDEFAULT, show = [], skip = [];
+  const ok = s => s==="tpa" ? hasTpa : s in SPSTAT;
+  for (const c of cats){
+    if (c.kind==="count" && ok(c.stat)) show.push(c);
+    else if (c.kind==="ratio" && c.binom && ok(c.num) && ok(c.den)) show.push(c);
+    else skip.push(c.label);
+  }
+  return {show, skip};
+}
+const spStats = xs => { const n = xs.length; if (!n) return {n, mean:null, sd:null};
+  const m = xs.reduce((a,b)=>a+b,0)/n; return {n, mean:m, sd:Math.sqrt(xs.reduce((a,b)=>a+(b-m)*(b-m),0)/n)}; };
+/* rows for a counting stat: one per value (0, 1, 2 ...) when the numbers are small, wider steps when they're big,
+   the last row open-ended; set from both players' games so a compare uses the same rows */
+function spBins(vals){
+  const xs = vals.slice().sort((a,b)=>a-b), p90 = xs.length ? xs[Math.min(xs.length-1, Math.max(0, Math.ceil(.9*xs.length)-1))] : 0;
+  for (const w of [1,2,3,5,10,20]){ const n = Math.floor(p90/w)+2; if (n<=8) return {w, n:Math.max(3,n)}; }
+  return {w:50, n:4};
+}
+const spBinLabel = (b, i) => { const lo = i*b.w; return i===b.n-1 ? `${lo}+` : b.w===1 ? String(lo) : `${lo}–${lo+b.w-1}`; };
+const spBinOf = (b, v) => Math.min(b.n-1, Math.floor(Math.max(0,v)/b.w));
+/* bands for a makes/attempts category, 10 points wide around the players' combined rate */
+function spBands(players, c){
+  let m = 0, a = 0; for (const P of players) for (const g of P.games){ m += g[c.num]||0; a += g[c.den]||0; }
+  const base = Math.max(20, Math.min(70, Math.floor((a ? 100*m/a : 45)/10)*10));
+  const e = [base-10, base, base+10, base+20];
+  const labels = [`under ${e[0]}%`, `${e[0]}–${e[1]-1}%`, `${e[1]}–${e[2]-1}%`, `${e[2]}–${e[3]-1}%`, e[3]>=100 ? "100%" : `${e[3]}%+`];
+  const of = g => { const at = g[c.den]||0; if (!at) return -1; const p = Math.round(1000*(g[c.num]||0)/at)/10; return p<e[0]?0:p<e[1]?1:p<e[2]?2:p<e[3]?3:4; };
+  return {labels, of};
+}
+const SPTONE = ["var(--win)", "var(--ink-3)"];
+/* section 1: how many games at each value, per category */
+function spCounts(P, cats){
+  const two = P.length===2;
+  const blocks = cats.map(c=>{
+    let rows, head;
+    if (c.kind==="ratio"){
+      const bd = spBands(P, c);
+      rows = bd.labels.map((l,i)=>({l, n:P.map(p=>p.games.filter(g=>bd.of(g)===i).length),
+        t:P.map(p=>{ const gs = p.games.filter(g=>bd.of(g)===i), at = gs.reduce((s,g)=>s+(g[c.den]||0),0); return gs.length ? `${gs.length} game${gs.length>1?"s":""}, ${spF1(at/gs.length)} attempts a game in them` : ""; })}));
+      const none = P.map(p=>p.games.filter(g=>bd.of(g)===-1).length);
+      if (none.some(Boolean)) rows.push({l:"no attempt", n:none, t:none.map(n=>n?`${n} game${n>1?"s":""} with no attempt`:"")});
+      head = P.map(p=>{ const m = p.games.reduce((s,g)=>s+(g[c.num]||0),0), a = p.games.reduce((s,g)=>s+(g[c.den]||0),0), n = p.games.length||1;
+        return `${spF1(m/n)}/${spF1(a/n)} a game${a?` · ${(100*m/a).toFixed(0)}%`:""}`; });
+    } else {
+      const vals = P.map(p=>p.games.map(g=>g[c.stat]).filter(v=>v!=null)), b = spBins([].concat(...vals));
+      rows = Array.from({length:b.n}, (_,i)=>({l:spBinLabel(b,i), n:vals.map(vs=>vs.filter(v=>spBinOf(b,v)===i).length), t:["",""]}));
+      head = vals.map(vs=>{ const s = spStats(vs); return s.n ? `avg ${spF1(s.mean)} · sd ${spF1(s.sd)}` : "no games"; });
+    }
+    const share = (n, i) => P[i].games.length ? n/P[i].games.length : 0;
+    const top = Math.max(1e-9, ...rows.map(r=>Math.max(...r.n.map(share))));
+    const bar = (r, i, side) => `<span class="spbar${side?" "+side:""}" title="${esc(r.t[i] || `${r.n[i]} of ${P[i].games.length} games`)}"><i style="width:${(100*share(r.n[i],i)/top).toFixed(1)}%;background:${SPTONE[i]}"></i></span>`;
+    const body = rows.map(r=> two
+      ? `<div class="sprow cmp"><span class="spn">${r.n[0]}</span>${bar(r,0,"l")}<span class="spl">${esc(r.l)}</span>${bar(r,1,"r")}<span class="spn r">${r.n[1]}</span></div>`
+      : `<div class="sprow"><span class="spl">${esc(r.l)}</span>${bar(r,0)}<span class="spn">${r.n[0]}</span></div>`).join("");
+    const sub = two ? `<span class="sph2"><b style="color:${SPTONE[0]}">${esc(spLast(P[0].name))}</b> ${esc(head[0])}</span><span class="sph2"><b>${esc(spLast(P[1].name))}</b> ${esc(head[1])}</span>`
+      : `<span class="sph2">${esc(head[0])}</span>`;
+    return `<div class="spcat${two?" two":""}"><div class="sphd"><b>${esc(c.label)}</b>${c.dir===-1?` <span class="sub2">fewer is better</span>`:""}${c.kind==="ratio"?` <span class="sub2">games by ${esc(c.label)}</span>`:""}</div>${sub}${body}</div>`;
+  }).join("");
+  return `<div class="spgrid${two?" two":""}">${blocks}</div>`;
+}
+/* section 2 and 3 pieces: one small chart, one mark per team game in order, × where he didn't play */
+const SPW = 340, SPH = 46;
+function spSvg(P, inner, n){ return `<svg class="spsvg" viewBox="0 0 ${SPW} ${SPH}" preserveAspectRatio="none" role="img">${inner}</svg>`; }
+function spStrip(p, stat, yMax, tone, label){
+  const it = p.items, n = it.length; if (!n) return "";
+  const W = SPW-36, step = W/n, base = SPH-6, y = v => base - (SPH-14)*Math.min(1, v/yMax);
+  const vs = p.games.map(g=>g[stat]).filter(v=>v!=null), avg = spStats(vs).mean;
+  let s = `<line class="spbase" x1="0" x2="${W}" y1="${base}" y2="${base}"/>`;
+  if (avg!=null) s += `<line class="spavg" x1="0" x2="${W}" y1="${y(avg).toFixed(1)}" y2="${y(avg).toFixed(1)}"><title>his average: ${spF1(avg)}</title></line>`;
+  let lastX = null, lastV = null;
+  it.forEach((x,i)=>{ const cx = (step*(i+.5)).toFixed(1), d = spISO(p.start, x.day);
+    if (!x.g){ s += `<text class="spx" x="${cx}" y="${base+4}" text-anchor="middle">×<title>${esc(`${dow(d)} ${md(d)}: didn't play`)}</title></text>`; return; }
+    const v = x.g[stat]; if (v==null) return; const cy = y(v).toFixed(1);
+    s += `<line x1="${cx}" x2="${cx}" y1="${base}" y2="${cy}" stroke="${tone}" stroke-width="1.5" opacity=".35"/><circle cx="${cx}" cy="${cy}" r="2.8" fill="${tone}"><title>${esc(`${dow(d)} ${md(d)}: ${v} ${label}${x.g.min!=null?`, ${x.g.min} min`:""}`)}</title></circle>`;
+    lastX = cx; lastV = v; });
+  if (lastV!=null) s += `<text class="splast" x="${W+5}" y="${Math.max(10, Math.min(base, +y(lastV)+4))}">${lastV}</text>`;
+  return spSvg(p, s, n);
+}
+function spTried(p, mk, ak, yMax, tone){
+  const it = p.items, n = it.length; if (!n) return "";
+  const W = SPW-36, step = W/n, base = SPH-6, h = v => (SPH-14)*Math.min(1, v/yMax), bw = Math.max(1.5, Math.min(10, step*.62));
+  let s = `<line class="spbase" x1="0" x2="${W}" y1="${base}" y2="${base}"/>`, lastT = null;
+  it.forEach((x,i)=>{ const cx = step*(i+.5), d = spISO(p.start, x.day);
+    if (!x.g){ s += `<text class="spx" x="${cx.toFixed(1)}" y="${base+4}" text-anchor="middle">×<title>${esc(`${dow(d)} ${md(d)}: didn't play`)}</title></text>`; return; }
+    const a = x.g[ak], m = x.g[mk]; if (a==null || m==null) return;
+    const t = `${dow(d)} ${md(d)}: ${m} of ${a}`;
+    s += `<g><title>${esc(t)}</title><rect class="sptry" x="${(cx-bw/2).toFixed(1)}" width="${bw.toFixed(1)}" y="${(base-h(a)).toFixed(1)}" height="${h(a).toFixed(1)}"/><rect x="${(cx-bw/2).toFixed(1)}" width="${bw.toFixed(1)}" y="${(base-h(m)).toFixed(1)}" height="${h(m).toFixed(1)}" fill="${tone}"/></g>`;
+    lastT = `${m}/${a}`; });
+  if (lastT) s += `<text class="splast" x="${W+4}" y="${base}">${lastT}</text>`;
+  return spSvg(p, s, n);
+}
+function spOrder(P, cats){
+  const stats = [{stat:"min", label:"Minutes"}].concat(cats.filter(c=>c.kind==="count").map(c=>({stat:c.stat, label:c.label})));
+  return stats.map(st=>{
+    const yMax = Math.max(1, ...P.map(p=>Math.max(0, ...p.games.map(g=>g[st.stat]||0))));
+    return `<div class="spline"><div class="sphd"><b>${esc(st.label)}</b></div>${P.map((p,i)=>`<div class="spst">${P.length>1?`<span class="spwho" style="color:${SPTONE[i]}">${esc(spLast(p.name))}</span>`:""}${spStrip(p, st.stat, yMax, SPTONE[i], st.label==="Minutes"?"min":st.label)}</div>`).join("")}</div>`;
+  }).join("");
+}
+function spTriedAll(P){
+  const pairs = [["tpm","tpa","3-pointers"],["fgm","fga","Field goals"],["ftm","fta","Free throws"]];
+  return pairs.map(([mk,ak,label])=>{
+    const ok = P.every(p=>p.games.some(g=>g[ak]!=null));
+    if (!ok) return `<div class="spline"><div class="sphd"><b>${label}</b></div><div class="sub2">3-point attempts come with the next pull from the new season snippet.</div></div>`;
+    const yMax = Math.max(1, ...P.map(p=>Math.max(0, ...p.games.map(g=>g[ak]||0))));
+    const head = p => { const gs = p.games.filter(g=>g[ak]!=null), m = gs.reduce((s,g)=>s+(g[mk]||0),0), a = gs.reduce((s,g)=>s+(g[ak]||0),0), n = gs.length||1;
+      return `${spF1(m/n)} of ${spF1(a/n)} a game${a?` (${(100*m/a).toFixed(0)}%)`:""}`; };
+    return `<div class="spline"><div class="sphd"><b>${label}</b> <span class="sub2">${P.map((p,i)=>`${P.length>1?`<b style="color:${SPTONE[i]}">${esc(spLast(p.name))}</b> `:""}${head(p)}`).join(" · ")}</span></div>${P.map((p,i)=>`<div class="spst">${P.length>1?`<span class="spwho" style="color:${SPTONE[i]}">${esc(spLast(p.name))}</span>`:""}${spTried(p, mk, ak, yMax, SPTONE[i])}</div>`).join("")}</div>`;
+  }).join("");
+}
+/* who a key is, from the board's rows or the pull */
+function spWho(B, snap, key){
+  const r = B ? rowOf(B, key) : null, [nm, nba] = String(key).split("|");
+  const team = B && B.teamOf && B.teamOf.get(key);
+  return {key, name:r ? r.name : nm, nba:r ? r.nba : nba, pos:r ? r.pos : "", status:r ? r.status : "", team:team || null, mine:!!(B && B.mine && B.mine.some(x=>x.key===key))};
+}
+function spPlayer(B, snap, key, win){ return Object.assign(spWho(B, snap, key), spData(snap, key, win)); }
+function spHead(p, i, two){
+  const where = p.mine ? "your team" : p.team ? p.team : "free agent";
+  const avgMin = p.games ? spStats(p.games.map(g=>g.min).filter(v=>v!=null)).mean : null;
+  const played = p.err ? "" : p.teamGames!=null ? `played ${p.games.length} of his team's ${p.teamGames} games` : `${p.games.length} games`;
+  return `<div class="sphead1">${two?`<i class="spdot" style="background:${SPTONE[i]}"></i>`:""}<b>${esc(p.name)}</b>${p.status?`<span class="badge ${esc(p.status)}">${esc(p.status)}</span>`:""}
+    <span class="sub2">${esc(p.nba||"")}${p.pos?` · ${esc(p.pos)}`:""} · ${esc(where)}${played?` · ${played}`:""}${avgMin!=null?` · ${spF1(avgMin)} min`:""}</span></div>`;
+}
+const spErrText = e => e==="nolog" ? "This pull has no game logs yet. Copy the season snippet again (under How to read this), run it on the league's Yahoo page, and every player's games show here."
+  : "No box scores matched him in this pull (usually a player with no NBA games yet, or a name ESPN spells differently).";
+function spOptions(B, snap){
+  const G = (snap && snap.gamelog) || {};
+  return Object.keys(G).map(k=>{ const w = spWho(B, snap, k); return {k, label:`${w.name} · ${w.nba||""} · ${w.mine?"yours":w.team||"free agent"}`}; })
+    .sort((a,b)=>a.label<b.label?-1:a.label>b.label?1:0);
+}
+function renderSpread(force){
+  const el = $("spread"); if (!el) return;
+  if (!SP.open || !SP.a){ el.hidden = true; SP.sig = null; return; }
+  if (SP.lg && SP.lg!==S.cur){ SP.open = false; el.hidden = true; SP.sig = null; return; }
+  const snap = D.snaps[S.cur], B = CACHE.board, win = SPWIN();
+  const sig = [S.cur, snap && snap.ts, SP.a, SP.b, win, !!B].join("|");
+  if (!force && sig===SP.sig && !el.hidden) return;   /* the board re-renders every minute; don't wipe a half-typed name */
+  SP.sig = sig; el.hidden = false;
+  const P = [SP.a, SP.b].filter(Boolean).map(k=>spPlayer(B, snap, k, win)), two = P.length===2, bad = P.filter(p=>p.err);
+  const opts = spOptions(B, snap);
+  const ctl = `<div class="spctl"><div class="tabs" role="group" aria-label="Which games">${Object.entries(SPWINS).map(([k,l])=>`<button type="button" data-spwin="${k}" aria-pressed="${k===win}">${l}</button>`).join("")}</div>
+    ${two ? `<button type="button" class="btn" data-spswap="1" title="put the other player on the left">swap sides</button><button type="button" class="btn" data-spuncmp="1">stop comparing</button>`
+      : `<label class="spcmp">Compare with <input type="search" id="spq" list="spnames" placeholder="type a name…" autocomplete="off" spellcheck="false"></label><datalist id="spnames">${opts.filter(o=>o.k!==SP.a).map(o=>`<option value="${esc(o.label)}"></option>`).join("")}</datalist>`}</div>`;
+  let body;
+  if (bad.length) body = bad.map(p=>`<div class="note spnote"><b>${esc(p.name)}</b>: ${esc(spErrText(p.err))}</div>`).join("") + (bad.length<P.length ? "" : "");
+  if (!bad.length){
+    const empty = P.filter(p=>!p.games.length);
+    if (empty.length) body = empty.map(p=>`<div class="note spnote"><b>${esc(p.name)}</b> has no games in the ${esc(SPWINS[win].toLowerCase())}${win==="l30"?"; switch to Season to see his earlier games.":"."}</div>`).join("");
+    else {
+      const cc = spCats(B, P.every(p=>p.hasTpa));
+      const span = P.map(p=>p.first ? `${md(p.first)} to ${md(p.lastDay)}` : "").filter(Boolean)[0] || "";
+      body = `<section class="spsec"><h3>Games at each value</h3><div class="note">How many of his games landed on each number, ${esc(SPWINS[win].toLowerCase())}${span?` (${span})`:""}. A steady player stacks up in one or two rows; a streaky one spreads out.${two?" Bars are his share of his own games, so different game counts compare fairly; the numbers are games.":""}${cc.skip.length?` Not shown (not in box scores): ${esc(cc.skip.join(", "))}.`:""}</div>${spCounts(P, cc.show)}</section>
+        <section class="spsec"><h3>Game by game</h3><div class="note">Every game in order, oldest on the left, his latest number on the right. Dashed line = his average. × = his team played and he didn't. Hover a mark for the date.</div>${spOrder(P, cc.show)}</section>
+        <section class="spsec"><h3>Made and tried</h3><div class="note">Grey = attempts, color = makes, per game, in the same order.</div>${spTriedAll(P)}</section>`;
+    }
+  }
+  el.innerHTML = `<div class="sptop"><div class="spwho2">${P.map((p,i)=>spHead(p,i,two)).join(two?`<div class="spvs">vs</div>`:"")}</div><button type="button" class="iconbtn spclose" data-spclose="1" title="Close (Esc)" aria-label="Close">×</button></div>${ctl}<div class="spbody">${body||""}</div>`;
+  const q = $("spq");
+  if (q) q.addEventListener("change", ()=>{ const o = opts.find(x=>x.label===q.value) || (()=>{ const v = q.value.trim().toLowerCase(), hit = opts.filter(x=>x.label.toLowerCase().startsWith(v)); return hit.length===1 ? hit[0] : null; })();
+    if (o && o.k!==SP.a){ SP.b = o.k; renderSpread(true); } });
+}
+function spOpen(a, b){ SP = {open:true, a, b:b||null, lg:S.cur, sig:null}; renderSpread(true); const el = $("spread"); if (el && el.scrollTo) el.scrollTo(0,0); }
+function spClose(){ SP.open = false; renderSpread(true); }
+/* clicks in the panel and on player names; runs before the board's own row clicks */
+document.addEventListener("click", e=>{
+  const t = e.target;
+  const pn = t.closest && t.closest("[data-pspread]");
+  if (pn){ e.preventDefault(); e.stopImmediatePropagation(); spOpen(pn.dataset.pspread); return; }
+  const vs = t.closest && t.closest("[data-pvs]");
+  if (vs){ e.preventDefault(); e.stopImmediatePropagation(); const d = vs.dataset.pvsd; d ? spOpen(d, vs.dataset.pvs) : spOpen(vs.dataset.pvs); if (!d){ const q = $("spq"); if (q) q.focus(); } return; }
+  if (!t.closest || !t.closest("#spread")) return;
+  e.stopImmediatePropagation();
+  if (t.closest("[data-spclose]")){ spClose(); return; }
+  const w = t.closest("[data-spwin]"); if (w){ S.spWin = w.dataset.spwin; save(); renderSpread(true); return; }
+  if (t.closest("[data-spswap]")){ SP = Object.assign(SP, {a:SP.b, b:SP.a}); renderSpread(true); return; }
+  if (t.closest("[data-spuncmp]")){ SP.b = null; renderSpread(true); return; }
+}, true);
+document.addEventListener("keydown", e=>{
+  if (e.key==="Escape" && SP.open){ spClose(); return; }
+  const pn = e.target && e.target.closest && e.target.closest("[data-pspread]");
+  if (pn && (e.key==="Enter" || e.key===" ")){ e.preventDefault(); spOpen(pn.dataset.pspread); }
+});
+
 
 const leagueIds = () => [...new Set([...Object.keys(D.settings), ...Object.keys(D.snaps), ...Object.keys(D.names)])].filter(Boolean);
 const nameOf = id => D.names[id] || (D.settings[id] && D.settings[id].name) || ("League "+id);
@@ -4153,232 +4379,6 @@ function mirrorSoon(){ if (DB && DB.git) return; clearTimeout(mirrorT); mirrorT 
 
 /* ---------- start ---------- */
 render();
-/* ---------- player spread panel ----------
-   Tap a player's name anywhere on the board: a side panel shows how his numbers spread game to game, from the
-   pull's game log (snap.gamelog, one line per game he played: [day, min, fgm, fga, ftm, fta, tpm, pts, reb, ast,
-   stl, blk, to, tpa], columns named in snap.gamelogMeta.cols). Three views: how many games landed at each value
-   in each category, every game in order, and attempts behind makes. Compare puts a second player beside him.
-   Only facts from the box scores: no score, no pick. */
-let SP = {open:false, a:null, b:null, lg:null, sig:null};
-const SPWINS = {l30:"Last 30 days", season:"Season"};
-const SPWIN = () => SPWINS[S.spWin] ? S.spWin : "l30";
-const spISO = (start, d) => new Date(Date.parse(start+"T12:00:00Z") + d*864e5).toISOString().slice(0,10);
-const spDay = (start, iso) => Math.round((Date.parse(iso+"T12:00:00Z") - Date.parse(start+"T12:00:00Z"))/864e5);
-const spLast = n => String(n||"").split(" ").slice(-1)[0];
-const spF1 = x => x==null || !isFinite(x) ? "—" : (Math.round(x*10)/10).toFixed(1);
-/* the counting stats and makes/attempts pairs the game log can show */
-const SPSTAT = {min:"Minutes", fgm:"FGM", fga:"FGA", ftm:"FTM", fta:"FTA", tpm:"3PM", tpa:"3PA", pts:"PTS", reb:"REB", ast:"AST", stl:"STL", blk:"BLK", to:"TO"};
-const SPDEFAULT = [{key:"fg_pct",label:"FG%",kind:"ratio",num:"fgm",den:"fga",binom:true},{key:"ft_pct",label:"FT%",kind:"ratio",num:"ftm",den:"fta",binom:true},
-  {key:"tpm",label:"3PM",kind:"count",stat:"tpm"},{key:"pts",label:"PTS",kind:"count",stat:"pts"},{key:"reb",label:"REB",kind:"count",stat:"reb"},
-  {key:"ast",label:"AST",kind:"count",stat:"ast"},{key:"stl",label:"STL",kind:"count",stat:"stl"},{key:"blk",label:"BLK",kind:"count",stat:"blk"},
-  {key:"to",label:"TO",kind:"count",stat:"to",dir:-1}];
-
-/* one player's games in the window, and his team's games he missed, from the pull */
-function spData(snap, key, win){
-  if (!snap || !snap.gamelog || !snap.gamelogMeta) return {err:"nolog"};
-  const G = snap.gamelog, meta = snap.gamelogMeta, cols = meta.cols || ["day","min","fgm","fga","ftm","fta","tpm","pts","reb","ast","stl","blk","to"];
-  let gl = G[key];
-  if (!gl){ const nm = String(key).split("|")[0], ks = Object.keys(G).filter(k=>k.split("|")[0]===nm); if (ks.length===1) gl = G[ks[0]]; }
-  if (!gl) return {err:"nomatch"};
-  const ci = {}; cols.forEach((c,i)=>{ ci[c] = i; });
-  const tDay = spDay(meta.start, snap.today || meta.through), from = win==="l30" ? tDay-30 : -1e9;
-  const games = gl.filter(g=>g[0]>from && g[0]<=tDay).map(g=>{ const o = {day:g[0]}; for (const c of cols) if (c!=="day") o[c] = g[ci[c]]==null ? null : +g[ci[c]]; return o; });
-  /* his team's game days he didn't play: after his last game for another team (a trade), and only in the window */
-  const nba = String(key).split("|")[1] || "", TG = (snap.teamGames||{})[nba];
-  let miss = [];
-  if (TG){ const ts = new Set(TG), played = new Set(gl.map(g=>g[0]));
-    const foreign = gl.filter(g=>!ts.has(g[0])).map(g=>g[0]), after = foreign.length ? Math.max(...foreign) : -1e9;
-    miss = TG.filter(d=>d>from && d<=tDay && d>after && !played.has(d)); }
-  const items = games.map(g=>({day:g.day, g})).concat(miss.map(d=>({day:d, g:null}))).sort((a,b)=>a.day-b.day);
-  const hasTpa = cols.includes("tpa") && games.some(g=>g.tpa!=null);
-  return {games, items, miss:miss.length, teamGames:TG ? games.filter(g=>TG.includes(g.day)).length + miss.length : null, start:meta.start, hasTpa,
-    first:items.length ? spISO(meta.start, items[0].day) : null, lastDay:items.length ? spISO(meta.start, items[items.length-1].day) : null};
-}
-/* the league's categories the box scores can show; the rest are named as left out */
-function spCats(B, hasTpa){
-  const cats = B && B.league && B.league.cats && B.league.cats.length && !B.pts ? B.league.cats : SPDEFAULT, show = [], skip = [];
-  const ok = s => s==="tpa" ? hasTpa : s in SPSTAT;
-  for (const c of cats){
-    if (c.kind==="count" && ok(c.stat)) show.push(c);
-    else if (c.kind==="ratio" && c.binom && ok(c.num) && ok(c.den)) show.push(c);
-    else skip.push(c.label);
-  }
-  return {show, skip};
-}
-const spStats = xs => { const n = xs.length; if (!n) return {n, mean:null, sd:null};
-  const m = xs.reduce((a,b)=>a+b,0)/n; return {n, mean:m, sd:Math.sqrt(xs.reduce((a,b)=>a+(b-m)*(b-m),0)/n)}; };
-/* rows for a counting stat: one per value (0, 1, 2 ...) when the numbers are small, wider steps when they're big,
-   the last row open-ended; set from both players' games so a compare uses the same rows */
-function spBins(vals){
-  const xs = vals.slice().sort((a,b)=>a-b), p90 = xs.length ? xs[Math.min(xs.length-1, Math.max(0, Math.ceil(.9*xs.length)-1))] : 0;
-  for (const w of [1,2,3,5,10,20]){ const n = Math.floor(p90/w)+2; if (n<=8) return {w, n:Math.max(3,n)}; }
-  return {w:50, n:4};
-}
-const spBinLabel = (b, i) => { const lo = i*b.w; return i===b.n-1 ? `${lo}+` : b.w===1 ? String(lo) : `${lo}–${lo+b.w-1}`; };
-const spBinOf = (b, v) => Math.min(b.n-1, Math.floor(Math.max(0,v)/b.w));
-/* bands for a makes/attempts category, 10 points wide around the players' combined rate */
-function spBands(players, c){
-  let m = 0, a = 0; for (const P of players) for (const g of P.games){ m += g[c.num]||0; a += g[c.den]||0; }
-  const base = Math.max(20, Math.min(70, Math.floor((a ? 100*m/a : 45)/10)*10));
-  const e = [base-10, base, base+10, base+20];
-  const labels = [`under ${e[0]}%`, `${e[0]}–${e[1]-1}%`, `${e[1]}–${e[2]-1}%`, `${e[2]}–${e[3]-1}%`, e[3]>=100 ? "100%" : `${e[3]}%+`];
-  const of = g => { const at = g[c.den]||0; if (!at) return -1; const p = Math.round(1000*(g[c.num]||0)/at)/10; return p<e[0]?0:p<e[1]?1:p<e[2]?2:p<e[3]?3:4; };
-  return {labels, of};
-}
-const SPTONE = ["var(--win)", "var(--ink-3)"];
-/* section 1: how many games at each value, per category */
-function spCounts(P, cats){
-  const two = P.length===2;
-  const blocks = cats.map(c=>{
-    let rows, head;
-    if (c.kind==="ratio"){
-      const bd = spBands(P, c);
-      rows = bd.labels.map((l,i)=>({l, n:P.map(p=>p.games.filter(g=>bd.of(g)===i).length),
-        t:P.map(p=>{ const gs = p.games.filter(g=>bd.of(g)===i), at = gs.reduce((s,g)=>s+(g[c.den]||0),0); return gs.length ? `${gs.length} game${gs.length>1?"s":""}, ${spF1(at/gs.length)} attempts a game in them` : ""; })}));
-      const none = P.map(p=>p.games.filter(g=>bd.of(g)===-1).length);
-      if (none.some(Boolean)) rows.push({l:"no attempt", n:none, t:none.map(n=>n?`${n} game${n>1?"s":""} with no attempt`:"")});
-      head = P.map(p=>{ const m = p.games.reduce((s,g)=>s+(g[c.num]||0),0), a = p.games.reduce((s,g)=>s+(g[c.den]||0),0), n = p.games.length||1;
-        return `${spF1(m/n)}/${spF1(a/n)} a game${a?` · ${(100*m/a).toFixed(0)}%`:""}`; });
-    } else {
-      const vals = P.map(p=>p.games.map(g=>g[c.stat]).filter(v=>v!=null)), b = spBins([].concat(...vals));
-      rows = Array.from({length:b.n}, (_,i)=>({l:spBinLabel(b,i), n:vals.map(vs=>vs.filter(v=>spBinOf(b,v)===i).length), t:["",""]}));
-      head = vals.map(vs=>{ const s = spStats(vs); return s.n ? `avg ${spF1(s.mean)} · sd ${spF1(s.sd)}` : "no games"; });
-    }
-    const share = (n, i) => P[i].games.length ? n/P[i].games.length : 0;
-    const top = Math.max(1e-9, ...rows.map(r=>Math.max(...r.n.map(share))));
-    const bar = (r, i, side) => `<span class="spbar${side?" "+side:""}" title="${esc(r.t[i] || `${r.n[i]} of ${P[i].games.length} games`)}"><i style="width:${(100*share(r.n[i],i)/top).toFixed(1)}%;background:${SPTONE[i]}"></i></span>`;
-    const body = rows.map(r=> two
-      ? `<div class="sprow cmp"><span class="spn">${r.n[0]}</span>${bar(r,0,"l")}<span class="spl">${esc(r.l)}</span>${bar(r,1,"r")}<span class="spn r">${r.n[1]}</span></div>`
-      : `<div class="sprow"><span class="spl">${esc(r.l)}</span>${bar(r,0)}<span class="spn">${r.n[0]}</span></div>`).join("");
-    const sub = two ? `<span class="sph2"><b style="color:${SPTONE[0]}">${esc(spLast(P[0].name))}</b> ${esc(head[0])}</span><span class="sph2"><b>${esc(spLast(P[1].name))}</b> ${esc(head[1])}</span>`
-      : `<span class="sph2">${esc(head[0])}</span>`;
-    return `<div class="spcat${two?" two":""}"><div class="sphd"><b>${esc(c.label)}</b>${c.dir===-1?` <span class="sub2">fewer is better</span>`:""}${c.kind==="ratio"?` <span class="sub2">games by ${esc(c.label)}</span>`:""}</div>${sub}${body}</div>`;
-  }).join("");
-  return `<div class="spgrid${two?" two":""}">${blocks}</div>`;
-}
-/* section 2 and 3 pieces: one small chart, one mark per team game in order, × where he didn't play */
-const SPW = 340, SPH = 46;
-function spSvg(P, inner, n){ return `<svg class="spsvg" viewBox="0 0 ${SPW} ${SPH}" preserveAspectRatio="none" role="img">${inner}</svg>`; }
-function spStrip(p, stat, yMax, tone, label){
-  const it = p.items, n = it.length; if (!n) return "";
-  const W = SPW-36, step = W/n, base = SPH-6, y = v => base - (SPH-14)*Math.min(1, v/yMax);
-  const vs = p.games.map(g=>g[stat]).filter(v=>v!=null), avg = spStats(vs).mean;
-  let s = `<line class="spbase" x1="0" x2="${W}" y1="${base}" y2="${base}"/>`;
-  if (avg!=null) s += `<line class="spavg" x1="0" x2="${W}" y1="${y(avg).toFixed(1)}" y2="${y(avg).toFixed(1)}"><title>his average: ${spF1(avg)}</title></line>`;
-  let lastX = null, lastV = null;
-  it.forEach((x,i)=>{ const cx = (step*(i+.5)).toFixed(1), d = spISO(p.start, x.day);
-    if (!x.g){ s += `<text class="spx" x="${cx}" y="${base+4}" text-anchor="middle">×<title>${esc(`${dow(d)} ${md(d)}: didn't play`)}</title></text>`; return; }
-    const v = x.g[stat]; if (v==null) return; const cy = y(v).toFixed(1);
-    s += `<line x1="${cx}" x2="${cx}" y1="${base}" y2="${cy}" stroke="${tone}" stroke-width="1.5" opacity=".35"/><circle cx="${cx}" cy="${cy}" r="2.8" fill="${tone}"><title>${esc(`${dow(d)} ${md(d)}: ${v} ${label}${x.g.min!=null?`, ${x.g.min} min`:""}`)}</title></circle>`;
-    lastX = cx; lastV = v; });
-  if (lastV!=null) s += `<text class="splast" x="${W+5}" y="${Math.max(10, Math.min(base, +y(lastV)+4))}">${lastV}</text>`;
-  return spSvg(p, s, n);
-}
-function spTried(p, mk, ak, yMax, tone){
-  const it = p.items, n = it.length; if (!n) return "";
-  const W = SPW-36, step = W/n, base = SPH-6, h = v => (SPH-14)*Math.min(1, v/yMax), bw = Math.max(1.5, Math.min(10, step*.62));
-  let s = `<line class="spbase" x1="0" x2="${W}" y1="${base}" y2="${base}"/>`, lastT = null;
-  it.forEach((x,i)=>{ const cx = step*(i+.5), d = spISO(p.start, x.day);
-    if (!x.g){ s += `<text class="spx" x="${cx.toFixed(1)}" y="${base+4}" text-anchor="middle">×<title>${esc(`${dow(d)} ${md(d)}: didn't play`)}</title></text>`; return; }
-    const a = x.g[ak], m = x.g[mk]; if (a==null || m==null) return;
-    const t = `${dow(d)} ${md(d)}: ${m} of ${a}`;
-    s += `<g><title>${esc(t)}</title><rect class="sptry" x="${(cx-bw/2).toFixed(1)}" width="${bw.toFixed(1)}" y="${(base-h(a)).toFixed(1)}" height="${h(a).toFixed(1)}"/><rect x="${(cx-bw/2).toFixed(1)}" width="${bw.toFixed(1)}" y="${(base-h(m)).toFixed(1)}" height="${h(m).toFixed(1)}" fill="${tone}"/></g>`;
-    lastT = `${m}/${a}`; });
-  if (lastT) s += `<text class="splast" x="${W+4}" y="${base}">${lastT}</text>`;
-  return spSvg(p, s, n);
-}
-function spOrder(P, cats){
-  const stats = [{stat:"min", label:"Minutes"}].concat(cats.filter(c=>c.kind==="count").map(c=>({stat:c.stat, label:c.label})));
-  return stats.map(st=>{
-    const yMax = Math.max(1, ...P.map(p=>Math.max(0, ...p.games.map(g=>g[st.stat]||0))));
-    return `<div class="spline"><div class="sphd"><b>${esc(st.label)}</b></div>${P.map((p,i)=>`<div class="spst">${P.length>1?`<span class="spwho" style="color:${SPTONE[i]}">${esc(spLast(p.name))}</span>`:""}${spStrip(p, st.stat, yMax, SPTONE[i], st.label==="Minutes"?"min":st.label)}</div>`).join("")}</div>`;
-  }).join("");
-}
-function spTriedAll(P){
-  const pairs = [["tpm","tpa","3-pointers"],["fgm","fga","Field goals"],["ftm","fta","Free throws"]];
-  return pairs.map(([mk,ak,label])=>{
-    const ok = P.every(p=>p.games.some(g=>g[ak]!=null));
-    if (!ok) return `<div class="spline"><div class="sphd"><b>${label}</b></div><div class="sub2">3-point attempts come with the next pull from the new season snippet.</div></div>`;
-    const yMax = Math.max(1, ...P.map(p=>Math.max(0, ...p.games.map(g=>g[ak]||0))));
-    const head = p => { const gs = p.games.filter(g=>g[ak]!=null), m = gs.reduce((s,g)=>s+(g[mk]||0),0), a = gs.reduce((s,g)=>s+(g[ak]||0),0), n = gs.length||1;
-      return `${spF1(m/n)} of ${spF1(a/n)} a game${a?` (${(100*m/a).toFixed(0)}%)`:""}`; };
-    return `<div class="spline"><div class="sphd"><b>${label}</b> <span class="sub2">${P.map((p,i)=>`${P.length>1?`<b style="color:${SPTONE[i]}">${esc(spLast(p.name))}</b> `:""}${head(p)}`).join(" · ")}</span></div>${P.map((p,i)=>`<div class="spst">${P.length>1?`<span class="spwho" style="color:${SPTONE[i]}">${esc(spLast(p.name))}</span>`:""}${spTried(p, mk, ak, yMax, SPTONE[i])}</div>`).join("")}</div>`;
-  }).join("");
-}
-/* who a key is, from the board's rows or the pull */
-function spWho(B, snap, key){
-  const r = B ? rowOf(B, key) : null, [nm, nba] = String(key).split("|");
-  const team = B && B.teamOf && B.teamOf.get(key);
-  return {key, name:r ? r.name : nm, nba:r ? r.nba : nba, pos:r ? r.pos : "", status:r ? r.status : "", team:team || null, mine:!!(B && B.mine && B.mine.some(x=>x.key===key))};
-}
-function spPlayer(B, snap, key, win){ return Object.assign(spWho(B, snap, key), spData(snap, key, win)); }
-function spHead(p, i, two){
-  const where = p.mine ? "your team" : p.team ? p.team : "free agent";
-  const avgMin = p.games ? spStats(p.games.map(g=>g.min).filter(v=>v!=null)).mean : null;
-  const played = p.err ? "" : p.teamGames!=null ? `played ${p.games.length} of his team's ${p.teamGames} games` : `${p.games.length} games`;
-  return `<div class="sphead1">${two?`<i class="spdot" style="background:${SPTONE[i]}"></i>`:""}<b>${esc(p.name)}</b>${p.status?`<span class="badge ${esc(p.status)}">${esc(p.status)}</span>`:""}
-    <span class="sub2">${esc(p.nba||"")}${p.pos?` · ${esc(p.pos)}`:""} · ${esc(where)}${played?` · ${played}`:""}${avgMin!=null?` · ${spF1(avgMin)} min`:""}</span></div>`;
-}
-const spErrText = e => e==="nolog" ? "This pull has no game logs yet. Copy the season snippet again (under How to read this), run it on the league's Yahoo page, and every player's games show here."
-  : "No box scores matched him in this pull (usually a player with no NBA games yet, or a name ESPN spells differently).";
-function spOptions(B, snap){
-  const G = (snap && snap.gamelog) || {};
-  return Object.keys(G).map(k=>{ const w = spWho(B, snap, k); return {k, label:`${w.name} · ${w.nba||""} · ${w.mine?"yours":w.team||"free agent"}`}; })
-    .sort((a,b)=>a.label<b.label?-1:a.label>b.label?1:0);
-}
-function renderSpread(force){
-  const el = $("spread"); if (!el) return;
-  if (!SP.open || !SP.a){ el.hidden = true; SP.sig = null; return; }
-  if (SP.lg && SP.lg!==S.cur){ SP.open = false; el.hidden = true; SP.sig = null; return; }
-  const snap = D.snaps[S.cur], B = CACHE.board, win = SPWIN();
-  const sig = [S.cur, snap && snap.ts, SP.a, SP.b, win, !!B].join("|");
-  if (!force && sig===SP.sig && !el.hidden) return;   /* the board re-renders every minute; don't wipe a half-typed name */
-  SP.sig = sig; el.hidden = false;
-  const P = [SP.a, SP.b].filter(Boolean).map(k=>spPlayer(B, snap, k, win)), two = P.length===2, bad = P.filter(p=>p.err);
-  const opts = spOptions(B, snap);
-  const ctl = `<div class="spctl"><div class="tabs" role="group" aria-label="Which games">${Object.entries(SPWINS).map(([k,l])=>`<button type="button" data-spwin="${k}" aria-pressed="${k===win}">${l}</button>`).join("")}</div>
-    ${two ? `<button type="button" class="btn" data-spswap="1" title="put the other player on the left">swap sides</button><button type="button" class="btn" data-spuncmp="1">stop comparing</button>`
-      : `<label class="spcmp">Compare with <input type="search" id="spq" list="spnames" placeholder="type a name…" autocomplete="off" spellcheck="false"></label><datalist id="spnames">${opts.filter(o=>o.k!==SP.a).map(o=>`<option value="${esc(o.label)}"></option>`).join("")}</datalist>`}</div>`;
-  let body;
-  if (bad.length) body = bad.map(p=>`<div class="note spnote"><b>${esc(p.name)}</b>: ${esc(spErrText(p.err))}</div>`).join("") + (bad.length<P.length ? "" : "");
-  if (!bad.length){
-    const empty = P.filter(p=>!p.games.length);
-    if (empty.length) body = empty.map(p=>`<div class="note spnote"><b>${esc(p.name)}</b> has no games in the ${esc(SPWINS[win].toLowerCase())}${win==="l30"?"; switch to Season to see his earlier games.":"."}</div>`).join("");
-    else {
-      const cc = spCats(B, P.every(p=>p.hasTpa));
-      const span = P.map(p=>p.first ? `${md(p.first)} to ${md(p.lastDay)}` : "").filter(Boolean)[0] || "";
-      body = `<section class="spsec"><h3>Games at each value</h3><div class="note">How many of his games landed on each number, ${esc(SPWINS[win].toLowerCase())}${span?` (${span})`:""}. A steady player stacks up in one or two rows; a streaky one spreads out.${two?" Bars are his share of his own games, so different game counts compare fairly; the numbers are games.":""}${cc.skip.length?` Not shown (not in box scores): ${esc(cc.skip.join(", "))}.`:""}</div>${spCounts(P, cc.show)}</section>
-        <section class="spsec"><h3>Game by game</h3><div class="note">Every game in order, oldest on the left, his latest number on the right. Dashed line = his average. × = his team played and he didn't. Hover a mark for the date.</div>${spOrder(P, cc.show)}</section>
-        <section class="spsec"><h3>Made and tried</h3><div class="note">Grey = attempts, color = makes, per game, in the same order.</div>${spTriedAll(P)}</section>`;
-    }
-  }
-  el.innerHTML = `<div class="sptop"><div class="spwho2">${P.map((p,i)=>spHead(p,i,two)).join(two?`<div class="spvs">vs</div>`:"")}</div><button type="button" class="iconbtn spclose" data-spclose="1" title="Close (Esc)" aria-label="Close">×</button></div>${ctl}<div class="spbody">${body||""}</div>`;
-  const q = $("spq");
-  if (q) q.addEventListener("change", ()=>{ const o = opts.find(x=>x.label===q.value) || (()=>{ const v = q.value.trim().toLowerCase(), hit = opts.filter(x=>x.label.toLowerCase().startsWith(v)); return hit.length===1 ? hit[0] : null; })();
-    if (o && o.k!==SP.a){ SP.b = o.k; renderSpread(true); } });
-}
-function spOpen(a, b){ SP = {open:true, a, b:b||null, lg:S.cur, sig:null}; renderSpread(true); const el = $("spread"); if (el && el.scrollTo) el.scrollTo(0,0); }
-function spClose(){ SP.open = false; renderSpread(true); }
-/* clicks in the panel and on player names; runs before the board's own row clicks */
-document.addEventListener("click", e=>{
-  const t = e.target;
-  const pn = t.closest && t.closest("[data-pspread]");
-  if (pn){ e.preventDefault(); e.stopImmediatePropagation(); spOpen(pn.dataset.pspread); return; }
-  const vs = t.closest && t.closest("[data-pvs]");
-  if (vs){ e.preventDefault(); e.stopImmediatePropagation(); const d = vs.dataset.pvsd; d ? spOpen(d, vs.dataset.pvs) : spOpen(vs.dataset.pvs); if (!d){ const q = $("spq"); if (q) q.focus(); } return; }
-  if (!t.closest || !t.closest("#spread")) return;
-  e.stopImmediatePropagation();
-  if (t.closest("[data-spclose]")){ spClose(); return; }
-  const w = t.closest("[data-spwin]"); if (w){ S.spWin = w.dataset.spwin; save(); renderSpread(true); return; }
-  if (t.closest("[data-spswap]")){ SP = Object.assign(SP, {a:SP.b, b:SP.a}); renderSpread(true); return; }
-  if (t.closest("[data-spuncmp]")){ SP.b = null; renderSpread(true); return; }
-}, true);
-document.addEventListener("keydown", e=>{
-  if (e.key==="Escape" && SP.open){ spClose(); return; }
-  const pn = e.target && e.target.closest && e.target.closest("[data-pspread]");
-  if (pn && (e.key==="Enter" || e.key===" ")){ e.preventDefault(); spOpen(pn.dataset.pspread); }
-});
-
 (async()=>{
   const onClaude = !!(window.claude && window.claude.use);
   try { DB = onClaude ? await window.claude.use("db") : null; } catch(e){ DB = null; }
