@@ -558,6 +558,8 @@ table.needs tr.picked td.nm{font-weight:600}
 .spmine{display:flex; flex-wrap:wrap; gap:5px; align-items:center; margin:2px 0 6px}
 .spchip{border:1px solid var(--rule-2); background:var(--surface); color:var(--ink); border-radius:12px; padding:2px 9px; font-size:12px; line-height:18px}
 .spchip:hover{border-color:var(--win); color:var(--win-strong)}
+.spwhy{font-size:12px; color:var(--ink-2); margin:2px 0 6px}
+.spchip[aria-pressed="true"]{border-color:var(--win); color:var(--win-strong); font-weight:600}
 .spsec{margin-top:14px; border-top:1px solid var(--rule); padding-top:10px}
 .spsec h3{margin:0 0 2px; font-size:13px; font-weight:600}
 .spsec>.note{font-size:11.5px; color:var(--ink-3); margin-bottom:8px}
@@ -3529,20 +3531,36 @@ function spOptions(B, snap){
   return Object.keys(G).map(k=>{ const w = spWho(B, snap, k); return {k, mine:w.mine, label:`${w.name} · ${w.nba||""} · ${w.mine?"yours":w.team||"free agent"}`}; })
     .sort((a,b)=>(a.mine===b.mine ? 0 : a.mine ? -1 : 1) || (a.label<b.label?-1:a.label>b.label?1:0));
 }
+/* the player a free agent is assumed to replace: the drop picked on the bar for this pickup, else the pinned drop, else the
+   board's own drop for the horizon on the bars, else (open roster spot, so nobody is dropped) whoever costs least to lose
+   on that horizon, which is the board's rule for picking a drop */
+function spDropFor(B, k){
+  if (!B || !B.fa || !B.droppable || !B.droppable.length || !B.fa.some(r=>r.key===k)) return null;
+  const h = SB.HORIZONS.includes(S.bh) ? S.bh : "week", key = n => (B.droppable.find(r=>r.name===n)||{}).key;
+  if (PICK.add.length===1 && PICK.add[0]===k && PICK.drop.length===1) return {key:PICK.drop[0], why:"the drop picked on the bar for this pickup"};
+  const pin = pinOf(B); if (pin) return {key:pin, why:"the drop you pinned next to the free agents' search box"};
+  const f = B.fa.find(r=>r.key===k);
+  if (f && f.drop && f.drop[h] && key(f.drop[h])) return {key:key(f.drop[h]), why:`the board's drop for this pickup (${HL[h]})`};
+  const c = B.droppable.map(r=>rowOf(B, r.key)||r).filter(r=>r && r.val && r.val[h]!=null).sort((a,b)=>a.val[h]-b.val[h])[0];
+  return c ? {key:c.key, why:`${B.openSpots?"you have an open roster spot, so the board drops nobody; he's the player whose loss costs least":"the player whose loss costs least"} (${HL[h]})`} : null;
+}
 /* for a free agent or another team's player: your roster as one-tap compares, in My roster's slot order */
 function spMine(B, snap){
   const G = (snap && snap.gamelog) || {};
   if (!B || !B.mine || !Object.keys(G).length) return "";
-  const rows = B.mine.slice().sort((a,b)=>SLOT_RANK(B,a.slot)-SLOT_RANK(B,b.slot)).filter(r=>r.key!==SP.a);
+  const other = [SP.a, SP.b].filter(Boolean).find(k=>!B.mine.some(r=>r.key===k)) || SP.a;
+  const rows = B.mine.slice().sort((a,b)=>SLOT_RANK(B,a.slot)-SLOT_RANK(B,b.slot)).filter(r=>r.key!==other);
   if (!rows.length) return "";
-  return `<div class="spmine"><span class="sub2">Compare with one of yours:</span> ${rows.map(r=>`<button type="button" class="spchip" data-spwith="${esc(r.key)}" title="${esc(`${r.name} (${r.slot||""}) next to ${spLast(String(SP.a).split("|")[0])}, game by game`)}">${esc(r.name)}${r.status?` <span class="sub2">${esc(r.status)}</span>`:""}</button>`).join("")}</div>`;
+  return `<div class="spmine"><span class="sub2">${SP.b ? "Or one of yours:" : "Compare with one of yours:"}</span> ${rows.map(r=>`<button type="button" class="spchip" data-spwith="${esc(r.key)}" aria-pressed="${r.key===SP.a||r.key===SP.b}" title="${esc(`${r.name} (${r.slot||""}) next to ${spLast(String(other).split("|")[0])}, game by game`)}">${esc(r.name)}${r.status?` <span class="sub2">${esc(r.status)}</span>`:""}</button>`).join("")}</div>`;
 }
 function renderSpread(force){
   const el = $("spread"); if (!el) return;
   if (!SP.open || !SP.a){ el.hidden = true; SP.sig = null; return; }
   if (SP.lg && SP.lg!==S.cur){ SP.open = false; el.hidden = true; SP.sig = null; return; }
   const snap = D.snaps[S.cur], B = CACHE.board, win = SPWIN();
-  const sig = [S.cur, snap && snap.ts, SP.a, SP.b, win, !!B].join("|");
+  /* while the left side is the board's assumed drop (not one you picked here), follow it: a drop picked on the bar or a new horizon */
+  if (SP.why && SP.b){ const d = spDropFor(B, SP.b); if (d && d.key!==SP.b && (d.key!==SP.a || d.why!==SP.why)){ SP.a = d.key; SP.why = d.why; } }
+  const sig = [S.cur, snap && snap.ts, SP.a, SP.b, SP.why, win, !!B].join("|");
   if (!force && sig===SP.sig && !el.hidden) return;   /* the board re-renders every minute; don't wipe a half-typed name */
   SP.sig = sig; el.hidden = false;
   const P = [SP.a, SP.b].filter(Boolean).map(k=>spPlayer(B, snap, k, win)), two = P.length===2, bad = P.filter(p=>p.err);
@@ -3550,7 +3568,8 @@ function renderSpread(force){
   const ctl = `<div class="spctl"><div class="tabs" role="group" aria-label="Which games">${Object.entries(SPWINS).map(([k,l])=>`<button type="button" data-spwin="${k}" aria-pressed="${k===win}">${l}</button>`).join("")}</div>
     ${two ? `<button type="button" class="btn" data-spswap="1" title="put the other player on the left">swap sides</button><button type="button" class="btn" data-spuncmp="1">stop comparing</button>`
       : `<label class="spcmp">Compare with <input type="search" id="spq" list="spnames" placeholder="type a name…" autocomplete="off" spellcheck="false"></label><datalist id="spnames">${opts.filter(o=>o.k!==SP.a).map(o=>`<option value="${esc(o.label)}"></option>`).join("")}</datalist>`}</div>`
-    + (!two && P[0] && !P[0].mine ? spMine(B, snap) : "");
+    + (SP.why && two ? `<div class="spwhy">${esc(P[0].name)}: ${esc(SP.why)}.</div>` : "")
+    + (P.some(p=>!p.mine) ? spMine(B, snap) : "");
   let body;
   if (bad.length) body = bad.map(p=>`<div class="note spnote"><b>${esc(p.name)}</b>: ${esc(spErrText(p.err))}</div>`).join("") + (bad.length<P.length ? "" : "");
   if (!bad.length){
@@ -3569,7 +3588,9 @@ function renderSpread(force){
   if (q) q.addEventListener("change", ()=>{ const o = opts.find(x=>x.label===q.value) || (()=>{ const v = q.value.trim().toLowerCase(), hit = opts.filter(x=>x.label.toLowerCase().startsWith(v)); return hit.length===1 ? hit[0] : null; })();
     if (o && o.k!==SP.a){ SP.b = o.k; renderSpread(true); } });
 }
-function spOpen(a, b){ SP = {open:true, a, b:b||null, lg:S.cur, sig:null}; renderSpread(true); const el = $("spread"); if (el && el.scrollTo) el.scrollTo(0,0); }
+function spOpen(a, b, why){
+  if (!b){ const d = spDropFor(CACHE.board, a); if (d && d.key!==a){ b = a; a = d.key; why = d.why; } }   /* a free agent opens next to the player he'd replace */
+  SP = {open:true, a, b:b||null, why:b?(why||null):null, lg:S.cur, sig:null}; renderSpread(true); const el = $("spread"); if (el && el.scrollTo) el.scrollTo(0,0); }
 function spClose(){ SP.open = false; renderSpread(true); }
 /* clicks in the panel and on player names; runs before the board's own row clicks */
 document.addEventListener("click", e=>{
@@ -3577,14 +3598,16 @@ document.addEventListener("click", e=>{
   const pn = t.closest && t.closest("[data-pspread]");
   if (pn){ e.preventDefault(); e.stopImmediatePropagation(); spOpen(pn.dataset.pspread); return; }
   const vs = t.closest && t.closest("[data-pvs]");
-  if (vs){ e.preventDefault(); e.stopImmediatePropagation(); const d = vs.dataset.pvsd; d ? spOpen(d, vs.dataset.pvs) : spOpen(vs.dataset.pvs); if (!d){ const q = $("spq"); if (q) q.focus(); } return; }
+  if (vs){ e.preventDefault(); e.stopImmediatePropagation(); spOpen(vs.dataset.pvs); if (!SP.b){ const q = $("spq"); if (q) q.focus(); } return; }
   if (!t.closest || !t.closest("#spread")) return;
   e.stopImmediatePropagation();
   if (t.closest("[data-spclose]")){ spClose(); return; }
   const w = t.closest("[data-spwin]"); if (w){ S.spWin = w.dataset.spwin; save(); renderSpread(true); return; }
-  if (t.closest("[data-spswap]")){ SP = Object.assign(SP, {a:SP.b, b:SP.a}); renderSpread(true); return; }
-  if (t.closest("[data-spuncmp]")){ SP.b = null; renderSpread(true); return; }
-  const wm = t.closest("[data-spwith]"); if (wm){ SP = Object.assign(SP, {a:wm.dataset.spwith, b:SP.a}); renderSpread(true); return; }
+  if (t.closest("[data-spswap]")){ SP = Object.assign(SP, {a:SP.b, b:SP.a, why:null}); renderSpread(true); return; }
+  if (t.closest("[data-spuncmp]")){ const B = CACHE.board, k = [SP.a, SP.b].find(x=>x && !(B && B.mine && B.mine.some(r=>r.key===x))) || SP.a; SP = Object.assign(SP, {a:k, b:null, why:null}); renderSpread(true); return; }
+  const wm = t.closest("[data-spwith]");
+  if (wm){ const B = CACHE.board, mine = k => !!(B && B.mine && B.mine.some(r=>r.key===k)), other = [SP.a, SP.b].filter(Boolean).find(k=>!mine(k)) || SP.a;
+    SP = Object.assign(SP, {a:wm.dataset.spwith, b:other, why:null}); renderSpread(true); return; }
 }, true);
 document.addEventListener("keydown", e=>{
   if (e.key==="Escape" && SP.open){ spClose(); return; }
