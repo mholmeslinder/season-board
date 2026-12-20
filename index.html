@@ -563,8 +563,8 @@ table.needs tr.picked td.nm{font-weight:600}
 .spgrid.two{grid-template-columns:1fr}
 .sphd{font-size:12px}
 .sph2{display:block; font-size:11px; color:var(--ink-2); font-family:"IBM Plex Mono",ui-monospace,monospace}
-.sprow{display:grid; grid-template-columns:44px 1fr 22px; gap:6px; align-items:center; height:15px; font-size:11px}
-.sprow.cmp{grid-template-columns:22px 1fr 58px 1fr 22px}
+.sprow{display:grid; grid-template-columns:70px 1fr 22px; gap:6px; align-items:center; height:15px; font-size:11px}
+.sprow.cmp{grid-template-columns:22px 1fr 70px 1fr 22px}
 .spl{color:var(--ink-2); text-align:right; font-family:"IBM Plex Mono",ui-monospace,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
 .sprow.cmp .spl{text-align:center}
 .spn{font-family:"IBM Plex Mono",ui-monospace,monospace; color:var(--ink-2)}
@@ -574,6 +574,7 @@ table.needs tr.picked td.nm{font-weight:600}
 .spbar i{position:absolute; top:0; bottom:0; left:0; border-radius:2px}
 .spbar.l i{left:auto; right:0}
 .spline{margin-bottom:8px}
+.spline .sphd .sub2, .spmsg{font-size:11px; color:var(--ink-3)}
 .spst{display:flex; align-items:center; gap:6px}
 .spwho{font-size:10.5px; width:58px; flex:0 0 58px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .spsvg{display:block; width:100%; height:46px; overflow:visible}
@@ -3407,7 +3408,7 @@ const spStats = xs => { const n = xs.length; if (!n) return {n, mean:null, sd:nu
    the last row open-ended; set from both players' games so a compare uses the same rows */
 function spBins(vals){
   const xs = vals.slice().sort((a,b)=>a-b), p90 = xs.length ? xs[Math.min(xs.length-1, Math.max(0, Math.ceil(.9*xs.length)-1))] : 0;
-  for (const w of [1,2,3,5,10,20]){ const n = Math.floor(p90/w)+2; if (n<=8) return {w, n:Math.max(3,n)}; }
+  for (const w of [1,2,5,10,20]){ const n = Math.floor(p90/w)+2; if (n<=8) return {w, n:Math.max(3,n)}; }
   return {w:50, n:4};
 }
 const spBinLabel = (b, i) => { const lo = i*b.w; return i===b.n-1 ? `${lo}+` : b.w===1 ? String(lo) : `${lo}–${lo+b.w-1}`; };
@@ -3487,14 +3488,16 @@ function spOrder(P, cats){
   const stats = [{stat:"min", label:"Minutes"}].concat(cats.filter(c=>c.kind==="count").map(c=>({stat:c.stat, label:c.label})));
   return stats.map(st=>{
     const yMax = Math.max(1, ...P.map(p=>Math.max(0, ...p.games.map(g=>g[st.stat]||0))));
-    return `<div class="spline"><div class="sphd"><b>${esc(st.label)}</b></div>${P.map((p,i)=>`<div class="spst">${P.length>1?`<span class="spwho" style="color:${SPTONE[i]}">${esc(spLast(p.name))}</span>`:""}${spStrip(p, st.stat, yMax, SPTONE[i], st.label==="Minutes"?"min":st.label)}</div>`).join("")}</div>`;
+    const hd = P.map((p,i)=>{ const vs = p.games.map(g=>g[st.stat]).filter(v=>v!=null), s0 = spStats(vs);
+      return `${P.length>1?`<b style="color:${SPTONE[i]}">${esc(spLast(p.name))}</b> `:""}avg ${spF1(s0.mean)} · high ${vs.length?Math.max(...vs):"—"}`; }).join(" · ");
+    return `<div class="spline"><div class="sphd"><b>${esc(st.label)}</b> <span class="sub2">${hd}</span></div>${P.map((p,i)=>`<div class="spst">${P.length>1?`<span class="spwho" style="color:${SPTONE[i]}">${esc(spLast(p.name))}</span>`:""}${spStrip(p, st.stat, yMax, SPTONE[i], st.label==="Minutes"?"min":st.label)}</div>`).join("")}</div>`;
   }).join("");
 }
 function spTriedAll(P){
   const pairs = [["tpm","tpa","3-pointers"],["fgm","fga","Field goals"],["ftm","fta","Free throws"]];
   return pairs.map(([mk,ak,label])=>{
     const ok = P.every(p=>p.games.some(g=>g[ak]!=null));
-    if (!ok) return `<div class="spline"><div class="sphd"><b>${label}</b></div><div class="sub2">3-point attempts come with the next pull from the new season snippet.</div></div>`;
+    if (!ok) return `<div class="spline"><div class="sphd"><b>${label}</b></div><div class="spmsg">3-point attempts come with the next pull from the new season snippet.</div></div>`;
     const yMax = Math.max(1, ...P.map(p=>Math.max(0, ...p.games.map(g=>g[ak]||0))));
     const head = p => { const gs = p.games.filter(g=>g[ak]!=null), m = gs.reduce((s,g)=>s+(g[mk]||0),0), a = gs.reduce((s,g)=>s+(g[ak]||0),0), n = gs.length||1;
       return `${spF1(m/n)} of ${spF1(a/n)} a game${a?` (${(100*m/a).toFixed(0)}%)`:""}`; };
@@ -3544,7 +3547,7 @@ function renderSpread(force){
       const cc = spCats(B, P.every(p=>p.hasTpa));
       const span = P.map(p=>p.first ? `${md(p.first)} to ${md(p.lastDay)}` : "").filter(Boolean)[0] || "";
       body = `<section class="spsec"><h3>Games at each value</h3><div class="note">How many of his games landed on each number, ${esc(SPWINS[win].toLowerCase())}${span?` (${span})`:""}. A steady player stacks up in one or two rows; a streaky one spreads out.${two?" Bars are his share of his own games, so different game counts compare fairly; the numbers are games.":""}${cc.skip.length?` Not shown (not in box scores): ${esc(cc.skip.join(", "))}.`:""}</div>${spCounts(P, cc.show)}</section>
-        <section class="spsec"><h3>Game by game</h3><div class="note">Every game in order, oldest on the left, his latest number on the right. Dashed line = his average. × = his team played and he didn't. Hover a mark for the date.</div>${spOrder(P, cc.show)}</section>
+        <section class="spsec"><h3>Game by game</h3><div class="note">Every game in order${span?` (${span})`:""}, oldest on the left, his latest number on the right. Dashed line = his average. × = his team played and he didn't. Hover a mark for the date.</div>${spOrder(P, cc.show)}</section>
         <section class="spsec"><h3>Made and tried</h3><div class="note">Grey = attempts, color = makes, per game, in the same order.</div>${spTriedAll(P)}</section>`;
     }
   }
