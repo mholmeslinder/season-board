@@ -3056,7 +3056,8 @@ function backtest(league, snap, opts){
     const rosters = {};
     for (const [id, t] of Object.entries((prevW||W).teams)){
       const nm = W.teams[id] ? W.teams[id].team : t.team;
-      rosters[nm] = (t.roster||[]).filter(r=>!prevW || r[2]!=="--").map(([name, nba, slot])=>{
+      /* "--" is a rostered player whose slot the matchup page doesn't show (they play as often as starters); counted on the bench */
+      rosters[nm] = (t.roster||[]).map(([name, nba, slot])=>{
         const key = addP(name, nba); if (!key) return null;
         /* stand-in for an Out tag: missed his team's last 2 games */
         const own = new Set(G[key].map(g=>g[0])), last2 = (TG[nba]||[]).slice(-2);
