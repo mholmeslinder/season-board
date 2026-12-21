@@ -2393,7 +2393,15 @@ function computeBoard(league, snap, opts){
     }).filter(c=>c.miss>0).sort((a,b)=>b.miss-a.miss).slice(0, open);
     return c.map(({r, games})=>({key:"rep:"+r.key, val:REP.val, fit:r._fit||(r._fit=fitOf(r)), games}));
   }
-  function teamWeek(rows, h, force){
+  /* per-team volume rate (opts.vol, team -> factor): how many more or fewer shots the team gets in than the model
+     expects from its roster (lineups, streaming, IL use). Scales the projected part only, never banked stats. */
+  const volOf = t => (opts.vol && t!=null && opts.vol[t]) || 1;
+  function teamWeek(rows, h, force, team){
+    const T = teamWeek0(rows, h, force), f = volOf(team);
+    if (f===1) return T;
+    return {v: M.add(M.zero(), T.v, f), fp: T.fp*f, st: T.st, vol: f};
+  }
+  function teamWeek0(rows, h, force){
     if (h==="ros"){
       /* everyone counts at his expected games (IL included); daily overlap ignored */
       let v = M.zero(), fp = 0;
@@ -2425,16 +2433,16 @@ function computeBoard(league, snap, opts){
   for (const h of HORIZONS){
     const oppT = oppName[h];
     const field = oppT ? [oppT] : Object.keys(teams).filter(t=>t!==me);
-    const fieldW = field.map(t=>{ const T=teamWeek(teams[t],h); return {v:M.add(T.v, M.bankVec(bankOpp[h])), fp:T.fp+fpOf(bankOpp[h])}; });
+    const fieldW = field.map(t=>{ const T=teamWeek(teams[t],h,null,t); return {v:M.add(T.v, M.bankVec(bankOpp[h])), fp:T.fp+fpOf(bankOpp[h])}; });
     const oppVs = fieldW.map(x=>x.v);
     const score = rows => {
-      const T = teamWeek(rows, h), v = M.add(T.v, M.bankVec(bankMe[h])), fp = T.fp + fpOf(bankMe[h]);
+      const T = teamWeek(rows, h, null, me), v = M.add(T.v, M.bankVec(bankMe[h])), fp = T.fp + fpOf(bankMe[h]);
       if (pts) return {score: fp, fp, v, st:T.st};
       const p = M.vsField(v, oppVs);
       return {score: M.sumCats(p), probs:p, v, st:T.st, fp};
     };
     const scoreForce = (rows, force) => {
-      const T = teamWeek(rows, h, force), v = M.add(T.v, M.bankVec(bankMe[h]));
+      const T = teamWeek(rows, h, force, me), v = M.add(T.v, M.bankVec(bankMe[h]));
       return pts ? T.fp + fpOf(bankMe[h]) : M.sumCats(M.vsField(v, oppVs));
     };
     const base = score(mine);
@@ -2557,9 +2565,9 @@ function computeBoard(league, snap, opts){
   const teamOf = new Map(); for (const [t, rows] of Object.entries(teams)) for (const r of rows) teamOf.set(r.key, t);
   const isActive = r => !onIL(r);
   const TV = {};   /* each team's week vector per horizon, as it stands */
-  const teamVec = (t, h) => ((TV[h] = TV[h] || {})[t] = TV[h][t] || teamWeek(teams[t], h));
+  const teamVec = (t, h) => ((TV[h] = TV[h] || {})[t] = TV[h][t] || teamWeek(teams[t], h, null, t));
   function scoreVsLeague(rows, team, h){
-    const T = teamWeek(rows, h), opps = Object.keys(teams).filter(t=>t!==team).map(t=>teamVec(t,h).v);
+    const T = teamWeek(rows, h, null, team), opps = Object.keys(teams).filter(t=>t!==team).map(t=>teamVec(t,h).v);
     if (pts) return {score:T.fp, fp:T.fp, v:T.v};
     const p = M.vsField(T.v, opps);
     return {score:M.sumCats(p), probs:p, v:T.v, fp:T.fp};
@@ -3038,6 +3046,11 @@ function backtest(league, snap, opts){
   const colOf = (c, cols) => (cols||[]).find(x=>(c.disp && x.label===c.disp) || (c.sname && x.title===c.sname)) || (cols||[]).find(x=>canon(x.label)===canon(c.label)) || null;
   const byName = new Map(); for (const k of Object.keys(snap.players||{})) byName.set(snap.players[k].name, k);
   const rows = [], games = [];
+  /* volume: actual shot attempts (FGA + 0.44 FTA) against what the model expected without a volume rate, by team,
+     from finished weeks before the one being predicted */
+  const VK = opts.volK==null ? VOL_K : opts.volK, useVol = opts.volume!==false, VA = {}, VE = {};
+  const attOf = tot => { if (!tot) return null; const fg = tot["FGM/A*"], ft = tot["FTM/A*"]; return Array.isArray(fg) ? fg[1] + 0.44*(Array.isArray(ft) ? ft[1] : 0) : null; };
+  const volNow = () => volRatesFrom(VA, VE, VK, opts.volLeague!==false);
   weeks.forEach((W, wi)=>{
     const prevW = wi ? weeks[wi-1] : null, d0 = dayN(W.days[0]);
     if (!Object.values((prevW||W).teams).some(t=>t.roster && t.roster.length)) return;
@@ -3071,14 +3084,16 @@ function backtest(league, snap, opts){
     const hs = {players, rosters, fa, sched, opp:{}, started:{}, teamDef, today:W.days[0], week:{days:W.days, n:W.week},
       gamelog:G, teamGames:TG, gamelogMeta:snap.gamelogMeta};
     let fit = null;
+    const vol = useVol ? volNow() : null, wkVol = [];
     for (const t of Object.values(W.teams)){
       if (t.bye || !t.opp || !rosters[t.team] || !rosters[t.opp]) continue;
       const s = Object.assign({}, hs, {me:t.team, matchup:{opp:t.opp, next:null}});
-      const B = computeBoard(league, s, Object.assign({source:"blend", includeToday:true, games:{}, lite:true, avFit:fit}, opts));
+      const B = computeBoard(league, s, Object.assign({source:"blend", includeToday:true, games:{}, lite:true, avFit:fit}, opts, {vol: vol ? vol.rates : null}));
       if (B.AVF) fit = B.AVF;
       const probs = B.H.week.base.probs, res = {};
       for (const c of cats){ const col = colOf(c, colsOf(W)); const x = col ? t.cats[col.label] : null; if (x) res[c.key] = x==="w" ? 1 : x==="t" ? .5 : 0; }
-      rows.push({week:W.week, team:t.team, opp:t.opp, actual:t.w+t.t/2, expected:B.H.week.base.score, probs, res});
+      rows.push({week:W.week, team:t.team, opp:t.opp, actual:t.w+t.t/2, expected:B.H.week.base.score, probs, res, vol: vol ? (vol.rates[t.team]||1) : 1});
+      { const a = attOf(t.tot), e = expAtt(B.M, B.H.week.base.v); if (a!=null && e>0) wkVol.push([t.team, a, e/(vol ? (vol.rates[t.team]||1) : 1)]); }
       /* games: each player's expected games this week (his slot aside) against the games he played */
       const end = dayN(W.days[W.days.length-1]);
       for (const r of B.teams[t.team]) if (r.x){
@@ -3086,6 +3101,7 @@ function backtest(league, snap, opts){
         games.push({week:W.week, team:t.team, name:r.name, expected:r.g.week.reduce((a,g)=>a+g.prob,0), of:r.g.week.length,
           played:gl.filter(g=>g[0]>=d0 && g[0]<=end).length}); }
     }
+    for (const [tm, a, e] of wkVol){ VA[tm] = (VA[tm]||0) + a; VE[tm] = (VE[tm]||0) + e; (VA["#n"] = VA["#n"] || {})[tm] = ((VA["#n"]||{})[tm]||0) + 1; }
   });
   if (!rows.length) return null;
   let ae = 0, an = 0, br = 0, bn = 0;
@@ -3096,7 +3112,24 @@ function backtest(league, snap, opts){
   const gsum = k => games.reduce((a,g)=>a+g[k],0);
   const gRmse = games.length ? Math.sqrt(games.reduce((a,g)=>a+(g.expected-g.played)**2,0)/games.length) : null;
   return {rows, games, gamesExpected: gsum("expected"), gamesPlayed: gsum("played"), gamesRmse: gRmse, n:rows.length, weeks:[...new Set(rows.map(r=>r.week))].length, mae:ae/rows.length, naive:an/rows.length,
-    brier: bn ? br/bn : null, me: mine.length ? {weeks:mine.length, expected:avg(mine,r=>r.expected), actual:avg(mine,r=>r.actual)} : null};
+    brier: bn ? br/bn : null, me: mine.length ? {weeks:mine.length, expected:avg(mine,r=>r.expected), actual:avg(mine,r=>r.actual)} : null,
+    volume: volRatesFrom(VA, VE, VK, opts.volLeague!==false)};
+}
+/* expected shot attempts (FGA + 0.44 FTA) in a team vector */
+function expAtt(M, v){
+  const counts = M.cats.filter(c=>c.kind==="count"), ratios = M.cats.filter(c=>c.kind==="ratio"), NC = counts.length;
+  const at = den => { const k = ratios.findIndex(c=>c.den===den); return k<0 ? 0 : v[2*NC+5*k+2]; };
+  return at("fga") + 0.44*at("fta");
+}
+/* each team's rate: its actual / expected attempts, pulled toward the league's by K weeks' worth of league data */
+const VOL_K = 3;
+function volRatesFrom(VA, VE, K, withLeague){
+  const n = VA["#n"] || {}, teams = Object.keys(VE);
+  const sa = teams.reduce((x,t)=>x+VA[t],0), se = teams.reduce((x,t)=>x+VE[t],0);
+  const L = se>0 && withLeague ? sa/se : 1, rates = {}, raw = {};
+  for (const t of teams){ const r = VE[t]>0 ? VA[t]/VE[t] : L, w = n[t]||0; raw[t] = r;
+    rates[t] = K===Infinity ? L : L * (1 + (r/L - 1) * w/(w+K)); }
+  return {rates, raw, league: L, weeks: n, K};
 }
 
 function reality(league, snap, B){
@@ -3134,7 +3167,7 @@ function reality(league, snap, B){
 
 const api = {LeagueError, YSTAT, OBJECTIVES, ELIG_FALLBACK, normalizeSettings, objectiveFor, slotFits, makeModel,
   dailyStarts, lineFor, computeBoard, oddsLabel, isoAddDays, ndtr, SOURCES, HORIZONS, Q_PLAY, isOut, isDoubt,
-  gameRanges, reality, backtest, avFit, avPlayer, SPREAD};
+  gameRanges, reality, backtest, avFit, avPlayer, SPREAD, volRatesFrom, expAtt, VOL_K};
 if (typeof module!=="undefined" && module.exports) module.exports = api;
 else root.SB = api;
 })(typeof window!=="undefined" ? window : globalThis);
@@ -3736,6 +3769,7 @@ $("copyseason").addEventListener("click", copyFrom("seasonsrc","copyseasonmsg"))
 $("copyseasonold").addEventListener("click", copyFrom("seasonsrcold","copyseasonmsg"));
 
 /* ---------- compute ---------- */
+const VOLC = {};
 function board(){
   const id = S.cur, snap = D.snaps[id], st = D.settings[id];
   const gm = gamesFor(id);
@@ -3746,7 +3780,11 @@ function board(){
   try { CACHE.league = SB.normalizeSettings(st); } catch(e){ CACHE.err = {hard:true, text:"League settings problem: "+e.message}; return CACHE; }
   if (!snap){ CACHE.err = {hard:true, text:`No snapshot yet for ${nameOf(id)}${LOADERR["season/source_"+id] ? ` (the saved one couldn't be read: ${LOADERR["season/source_"+id]})` : ""}. Run the season snippet on the league's Yahoo page (Copy season snippet is under "How to read this"), press its green button, and paste here.`}; return CACHE; }
   if (!snap.players){ CACHE.err = {hard:true, text:"This snapshot is from the old snippet. Run the current season snippet and paste again."}; return CACHE; }
-  try { CACHE.board = SB.computeBoard(CACHE.league, snap, {source:S.source, includeToday:S.incToday, games:gm}); }
+  /* each team's volume rate from its finished weeks (one backtest pass per pull, kept for that pull) */
+  const vk = id+"|"+snap.ts+"|"+(st&&st.ts);
+  if (!VOLC[vk]){ try { const R = SB.backtest(CACHE.league, snap, {}); VOLC[vk] = R && R.volume ? R.volume : {rates:null}; } catch(e){ VOLC[vk] = {rates:null}; console.error(e); } }
+  CACHE.volume = VOLC[vk];
+  try { CACHE.board = SB.computeBoard(CACHE.league, snap, {source:S.source, includeToday:S.incToday, games:gm, vol:VOLC[vk].rates}); }
   catch(e){ CACHE.err = {hard:true, text: e instanceof SB.LeagueError ? e.message : "The board hit an error: "+e.message}; if (!(e instanceof SB.LeagueError)) console.error(e); }
   try { CACHE.ranges = SB.gameRanges(CACHE.league, snap, S.source); } catch(e){ CACHE.ranges = null; console.error(e); }
   return CACHE;
