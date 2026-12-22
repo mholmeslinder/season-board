@@ -2040,7 +2040,7 @@ const oddsLabel = p => p==null ? "—" : p<0.05 ? "unlikely" : p>0.95 ? "likely"
    his expected starts are w x P(fewer than capacity of the players ranked above him play), counted exactly
    over their chances (positions enter through the capacity). eff = expected games that count; n = days he
    likely starts (at least half his chance of playing); sat = days he likely sits for a full lineup. */
-function dailyStarts(players, nSlots){
+function dailyStarts(players, nSlots, oldRule){
   const out = new Map(players.map(p=>[p.key, {n:0, eff:0, q:0, sat:[]}]));
   const byDay = new Map();
   for (const p of players) for (const g of p.games){ if (!byDay.has(g.d)) byDay.set(g.d, []); byDay.get(g.d).push({p, g}); }
@@ -2055,6 +2055,10 @@ function dailyStarts(players, nSlots){
       }
       return false;
     };
+    if (oldRule){   /* the rule before Dec 22, for tests: each game holds its slot whether or not he plays */
+      all.forEach((x,u)=>{ const o = out.get(x.p.key); if (tryAssign(u, new Array(nSlots).fill(false))){ o.n++; o.eff+=x.g.w; o.q+=x.g.w*(1-x.g.w); } else o.sat.push(d); });
+      continue;
+    }
     let cap = 0; all.forEach((x,u)=>{ if (tryAssign(u, new Array(nSlots).fill(false))) cap++; });
     let dist = [1];   // chance that k of the players ranked above play
     all.forEach((x,u)=>{
@@ -2479,8 +2483,9 @@ function computeBoard(league, snap, opts){
     if (!REP) return [];
     const isHurt = r => r.av && r.x && (r.out || r.av.s>=2) && !(force && force[r.key]!=null);
     if (h==="ros"){
-      const c = rows.filter(isHurt).map(r=>({r, miss: Math.max(0, 1 - r.rosInfo.share/Math.max(r.av.a,1e-6))})).filter(c=>c.miss>0.02)
-        .sort((a,b)=>b.miss-a.miss).slice(0, ilCount);
+      const old = opts.rosIL==="all", openR = old ? ilCount : ilCount - rows.filter(r=>onIL(r)).length; if (openR<=0) return [];
+      const c = rows.filter(r=>(old || !onIL(r)) && isHurt(r)).map(r=>({r, miss: Math.max(0, 1 - r.rosInfo.share/Math.max(r.av.a,1e-6))})).filter(c=>c.miss>0.02)
+        .sort((a,b)=>b.miss-a.miss).slice(0, openR);
       return c.map(({r, miss})=>({g: Math.min(REP.play, r.av.a)*miss*r.rosInfo.pw}));
     }
     const open = ilCount - rows.filter(r=>onIL(r)).length;
@@ -2490,6 +2495,24 @@ function computeBoard(league, snap, opts){
       return {r, games, miss: games.reduce((a,g)=>a+g.w,0)};
     }).filter(c=>c.miss>0).sort((a,b)=>b.miss-a.miss).slice(0, open);
     return c.map(({r, games})=>({key:"rep:"+r.key, val:REP.val, fit:r._fit||(r._fit=fitOf(r)), games}));
+  }
+  /* who counts in a rest-of-season week. Active players count at their expected games. A player on IL counts 0
+     until he's moved off it, except an injured one coming back: from his return he takes the place of the weakest
+     active player (the drop a manager makes when he's back), so he adds only what he gives over that player. A
+     healthy player parked on IL counts nothing until you activate him, so the activation shows up as a gain. */
+  function rosPlan(rows){
+    if (opts.rosIL==="all") return {plus: rows.filter(r=>r.x).map(r=>({r, g:r.rosInfo.weekly})), minus: []};   /* the rule before Dec 22, for tests */
+    const act = rows.filter(r=>r.x && !onIL(r)), plus = act.map(r=>({r, g:r.rosInfo.weekly})), minus = [];
+    const hurt = r => r.out || (r.av && r.av.s>=2);
+    const back = rows.filter(r=>r.x && onIL(r) && hurt(r)).sort((a,b)=>b.val1-a.val1);
+    const pool = act.slice().sort((a,b)=>a.val1-b.val1);
+    for (const r of back){
+      const w = pool[0]; if (!w || !(r.val1 > w.val1)) continue;
+      pool.shift();
+      const frac = r.av ? Math.min(1, r.rosInfo.share/Math.max(r.av.a,1e-6)) : Math.min(1, r.rosInfo.share);
+      plus.push({r, g:r.rosInfo.weekly}); minus.push({r:w, g:w.rosInfo.weekly*frac});
+    }
+    return {plus, minus};
   }
   /* per-team volume rate (opts.vol, team -> factor): how many more or fewer shots the team gets in than the model
      expects from its roster (lineups, streaming, IL use). Scales the projected part only, never banked stats. */
@@ -2501,10 +2524,10 @@ function computeBoard(league, snap, opts){
   }
   function teamWeek0(rows, h, force){
     if (h==="ros"){
-      /* everyone counts at his expected games (IL included); daily overlap ignored */
-      let v = M.zero(), fp = 0;
-      for (const r of rows){ if (!r.x) continue; const g = r.rosInfo.weekly;
-        if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, g, 0, r.x.tau)); fp += r.x.fp*g; }
+      /* active players at their expected games, injured IL players from their return (see rosPlan); daily overlap ignored */
+      let v = M.zero(), fp = 0; const RP = rosPlan(rows);
+      for (const {r, g} of RP.plus){ if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, g, 0, r.x.tau)); fp += r.x.fp*g; }
+      for (const {r, g} of RP.minus){ if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, g, 0, r.x.tau), -1); fp -= r.x.fp*g; }
       for (const f of refill(rows, h, force)){ if (!pts) M.add(v, M.playerVec(REP.pg, REP.L, f.g, 0, REP.tau)); fp += REP.fp*f.g; }
       return {v, fp, st:null};
     }
@@ -2512,7 +2535,7 @@ function computeBoard(league, snap, opts){
     const ps = act.map(r=>({key:r.key, val:r.val1, fit:r._fit||(r._fit=fitOf(r)),
       games:r.g[h].map(g=>({d:g.d, w: force && force[r.key]!=null ? force[r.key] : g.prob})).filter(g=>g.w>0)}));
     const reps = refill(rows, h, force);
-    const st = dailyStarts(ps.concat(reps), slotsN);
+    const st = dailyStarts(ps.concat(reps), slotsN, opts.lineup==='old');
     let v = M.zero(), fp = 0;
     for (const r of act){ const s = st.get(r.key); if (!s || !s.eff) continue;
       if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, s.eff, s.q, r.x.tau)); fp += r.x.fp*s.eff; }
@@ -3005,7 +3028,8 @@ function computeBoard(league, snap, opts){
     for (const [t, rows] of Object.entries(teams))
       { const fillG = refill(rows, "ros").reduce((a,f)=>a+f.g,0);
         const f = volOf(t);
-        teamV[t] = Array.from({length:NDRAW}, (_,d)=>{ const v = M.zero(); for (const r of rows) if (r.x) M.add(v, r.x.pg, g.get(r.key)[d]*f); if (fillG) M.add(v, REP.pg, fillG*f); return v; }); }
+        const RP = rosPlan(rows);
+        teamV[t] = Array.from({length:NDRAW}, (_,d)=>{ const v = M.zero(); for (const {r} of RP.plus) M.add(v, r.x.pg, g.get(r.key)[d]*f); for (const {r, g:gm} of RP.minus) M.add(v, r.x.pg, -gm*f); if (fillG) M.add(v, REP.pg, fillG*f); return v; }); }
     const opps = Array.from({length:NDRAW}, (_,d)=>Object.keys(teams).filter(t=>t!==me).map(t=>teamV[t][d]));
     DR = {g, teamV, opps, n:NDRAW};
     return DR;
