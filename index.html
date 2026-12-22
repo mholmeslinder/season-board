@@ -2539,12 +2539,26 @@ function computeBoard(league, snap, opts){
       return {v, fp, st:null};
     }
     const act = rows.filter(r=>r.x && !onIL(r));
-    const ps = act.map(r=>({key:r.key, val:r.val1, fit:r._fit||(r._fit=fitOf(r)),
-      games:r.g[h].map(g=>({d:g.d, w: force && force[r.key]!=null ? force[r.key] : g.prob})).filter(g=>g.w>0)}));
+    /* IL returns, day by day (same idea as rosPlan): a player in an IL slot comes into the lineup from his first game he's
+       likely to play, and from that day your weakest active player is gone (the drop a manager makes to activate him).
+       He only comes back if he's better than that player. Before Dec 22 IL players counted nothing all week. */
+    const back = new Map(), cut = new Map(), IL_BACK = 0.3;
+    if (opts.rosIL!=="all"){
+      const pool = act.slice().sort((a,b)=>(a.val1||0)-(b.val1||0));
+      for (const r of rows.filter(r=>r.x && onIL(r)).sort((a,b)=>(b.val1||0)-(a.val1||0))){
+        const first = (r.g[h]||[]).find(g=>g.prob>=IL_BACK); if (!first) continue;   /* a 10% chance isn't worth a drop */
+        const w = pool[0]; if (!w || !((r.val1||0) > (w.val1||0))) continue;
+        pool.shift(); back.set(r.key, first.d); cut.set(w.key, first.d);
+      }
+    }
+    const ret = rows.filter(r=>back.has(r.key));
+    const ps = act.concat(ret).map(r=>({key:r.key, val:r.val1, fit:r._fit||(r._fit=fitOf(r)),
+      games:r.g[h].filter(g=>(!back.has(r.key) || g.d>=back.get(r.key)) && (!cut.has(r.key) || g.d<cut.get(r.key)))
+        .map(g=>({d:g.d, w: force && force[r.key]!=null ? force[r.key] : g.prob})).filter(g=>g.w>0)}));
     const reps = refill(rows, h, force);
     const st = dailyStarts(ps.concat(reps), slotsN, opts.lineup==='old');
     let v = M.zero(), fp = 0;
-    for (const r of act){ const s = st.get(r.key); if (!s || !s.eff) continue;
+    for (const r of act.concat(ret)){ const s = st.get(r.key); if (!s || !s.eff) continue;
       if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, s.eff, s.q, r.x.tau)); fp += r.x.fp*s.eff; }
     for (const f of reps){ const s = st.get(f.key); if (!s || !s.eff) continue;
       if (!pts) M.add(v, M.playerVec(REP.pg, REP.L, s.eff, s.q, REP.tau)); fp += REP.fp*s.eff; }
