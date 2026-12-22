@@ -452,7 +452,10 @@ table.mt tr.tot td{border-top:1px solid var(--rule-2); font-weight:500}
 .cw .cc{width:34px}
 .cn{font:500 9px/1.3 "IBM Plex Mono",monospace; font-style:normal; color:var(--ink-3); white-space:nowrap; letter-spacing:-.2px}
 .cn.up{color:var(--win)} .cn.dn{color:var(--lose)}
-.cs.head .cc{width:34px}
+/* header chips take the width of the columns under them: 26px over plain cells (team needs), 34px over cells with a number (.cw) */
+.cs.head .cc{width:26px; box-sizing:border-box; margin:0; padding-left:0; padding-right:0}
+.cs.head.wide .cc{width:34px}
+.cw, .cw .cc, .cc, .nc{box-sizing:border-box}
 #unittabs{margin-left:6px}
 .cc{position:relative; display:inline-block; width:26px; height:24px; background:var(--surface-2); border-radius:2px; flex:none}
 .cc::before{content:""; position:absolute; left:0; right:0; top:50%; height:1px; background:var(--rule-2)}
@@ -511,7 +514,7 @@ table.needs tr.picked td.nm{font-weight:600}
 .dm.out, .dm.sat{opacity:.3}
 .dmn{margin-left:6px; font:600 11px/1 "IBM Plex Mono",monospace; color:var(--ink-2)}
 #fa th.hcol{min-width:44px}
-#fa td{padding-left:5px; padding-right:5px}
+#fa td, #fa th.csh{padding-left:5px; padding-right:5px}
 #fa td.nm{max-width:170px}
 
 /* per-game ranges under the move note */
@@ -4042,7 +4045,7 @@ function cstrip(B, per, labels, tip, hl, nums){
     const v = per ? (per[c.key]||0) : 0, l = labels ? labels[c.key] : "", a = Math.abs(v), n = nums ? nums[c.key] : null;
     const hgt = a<0.5 ? 0 : Math.max(10, Math.min(a, STRIP_MAX)/STRIP_MAX*100)/2;
     const box = `<i class="cc${l?" l"+l:""}${hl===c.key?" hl":""}" title="${esc(`${tip?tip+": ":""}${c.label} ${pp(v)} points of odds${n?`; ${n.tip}`:""}${l?` (${LBL[l]})`:""}`)}"><b class="${v>=0?"up":"dn"}" style="height:${hgt.toFixed(0)}%"></b></i>`;
-    return nums ? `<span class="cw">${box}<em class="cn${n&&n.good>0?" up":n&&n.good<0?" dn":""}">${n?esc(n.t):""}</em></span>` : box;
+    return nums!==undefined ? `<span class="cw">${box}<em class="cn${n&&n.good>0?" up":n&&n.good<0?" dn":""}">${n?esc(n.t):""}</em></span>` : box;
   }).join("")}</span>`;
 }
 /* the numbers under the strips: per game, the stat difference between what comes in and what goes out (makes /
@@ -4077,9 +4080,9 @@ function moveNums(B, h, gets, gives){
   }
   return out;
 }
-function cstripHead(B, kind, labels, title){
+function cstripHead(B, kind, labels, title, wide){
   const s = S.sort[kind];
-  return `<th class="l csh" title="${esc(title)}"><span class="cs head">${B.league.cats.map(c=>{ const on = s.k==="c:"+c.key, l = labels ? labels[c.key] : "";
+  return `<th class="l csh" title="${esc(title)}"><span class="cs head${wide?" wide":""}">${B.league.cats.map(c=>{ const on = s.k==="c:"+c.key, l = labels ? labels[c.key] : "";
     return `<button class="cc${l?" l"+l:""}${on?" on":""}" data-sort="${kind}:c:${esc(c.key)}" title="${esc(`sort by ${c.label}${l?` (${LBL[l]})`:""}`)}">${esc(c.label)}${on?(s.d>0?"↑":"↓"):""}</button>`; }).join("")}</span></th>`;
 }
 
@@ -4227,7 +4230,7 @@ function renderMove(B, ev){
   const showPlan = !B.pts && S.planLabels, ec = x => ev.mine[x].after-ev.mine[x].before;
   const plan = x => B.stratDelta(B.H[x].base.probs, ev.mine[x].probs, labelsFor(B, x)).total;
   const hz = SB.HORIZONS.map(x=>`<button class="hz" data-bh="${x}" aria-pressed="${x===S.bh}" title="show ${HLONG[x].toLowerCase()} on the bars">${HL[x]} <span class="${cls(B,ec(x))}">${sg(B,ec(x))}</span>${showPlan?` <span class="sub2 ${ppc(plan(x))}" title="plan gain">${pp(plan(x))}</span>`:""}</button>`).join("");
-  const h = S.bh, strip = B.pts ? "" : cstrip(B, Object.fromEntries(B.league.cats.map(c=>[c.key, (ev.mine[h].probs[c.key]-B.H[h].base.probs[c.key])*100])), S.planLabels ? labelsFor(B, h) : null, HL[h], null, moveNums(B, h, PICK.add.filter(k=>B.allRows.has(k)), PICK.drop.filter(k=>B.mine.some(r=>r.key===k))));
+  const h = S.bh, strip = B.pts ? "" : cstrip(B, Object.fromEntries(B.league.cats.map(c=>[c.key, (ev.mine[h].probs[c.key]-B.H[h].base.probs[c.key])*100])), S.planLabels ? labelsFor(B, h) : null, HL[h], null, moveNums(B, h, PICK.add.filter(k=>B.allRows.has(k)), PICK.drop.filter(k=>B.mine.some(r=>r.key===k))) || undefined);
   sum.innerHTML = `<span class="mhead">${head}</span><span class="side"><span class="who">${B.pts?"Points":showPlan?"Exp. cats · plan":"Exp. cats"}</span>${hz}</span>${strip}<a href="#" data-clear="1">clear</a>`;
 }
 
@@ -4421,7 +4424,7 @@ function renderIdeas(B){
   IDEAROWS = rows.slice(0, 60);
   const names = (keys, ns) => keys.map((k,i)=>{ const r = rowOf(B, k); return `<span class="pn" data-pspread="${esc(k)}" role="button" tabindex="0" title="${esc(`${ns[i]}: game-to-game spread`)}">${esc(ns[i])}</span>${r&&r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}`; }).join(" + ");
   const hl = o.mode==="cat" ? o.cat : null, ncol = 6 + (st?1:0);
-  $("ideas").innerHTML = `<thead><tr><th class="l">You give</th><th class="l">You get</th>${th("id","value",`<span title="league-wide z, what other managers see: what you give → what you get. Sorts by the gap.">Value (z)</span>`,"hcol")}${th("id","cats",`<span title="change in your expected categories won per average week, rest of season">Exp. cats</span>`,"hcol")}${st?th("id","plan",`<span title="plan gain under your season plan labels, points of odds">Plan</span>`,"hcol"):""}${cstripHead(B, "id", st?st.eff:null, "change in your rest-of-season odds of winning each category; click a category to sort")}${th("id","them",`<span title="the other team's change in expected categories won, rest of season, as the model sees them">Them</span>`,"hcol")}</tr></thead><tbody>${
+  $("ideas").innerHTML = `<thead><tr><th class="l">You give</th><th class="l">You get</th>${th("id","value",`<span title="league-wide z, what other managers see: what you give → what you get. Sorts by the gap.">Value (z)</span>`,"hcol")}${th("id","cats",`<span title="change in your expected categories won per average week, rest of season">Exp. cats</span>`,"hcol")}${st?th("id","plan",`<span title="plan gain under your season plan labels, points of odds">Plan</span>`,"hcol"):""}${cstripHead(B, "id", st?st.eff:null, "change in your rest-of-season odds of winning each category; click a category to sort", true)}${th("id","them",`<span title="the other team's change in expected categories won, rest of season, as the model sees them">Them</span>`,"hcol")}</tr></thead><tbody>${
     IDEAROWS.map((d,i)=>`<tr data-idea="${i}" class="pick${sameSet(PICK.add,d.gets)&&sameSet(PICK.drop,d.gives)?" picked":""}"><td class="nm">${d.gives.length ? names(d.gives, d.giveNames) : `<span class="muted">nobody (open spot)</span>`}</td><td class="nm">${names(d.gets, d.getNames)}<div class="meta">${esc(d.team)}${d.waiver?" · on waivers":""}${d.alts?` · <span title="${d.alts} more trade${d.alts>1?"s":""} with this team built on the same two players, with different throw-ins; this is the one that helps you most">+${d.alts} similar</span>`:""}${d.gives.length!==d.gets.length||d.gets.length>1?` · ${d.gives.length}-for-${d.gets.length}`:""}${d.fair?"":` · <span class="muted" title="what you get is worth more than about one point of league z over what you give, or they come out behind">uneven</span>`}</div></td><td class="hv"><span class="v">${d.zGive.toFixed(1)} → ${d.zGet.toFixed(1)}</span></td><td class="hv"><span class="v ${cls(B,d.mine)}">${sg(B,d.mine)}</span></td>${st?`<td class="hv"><span class="v ${ppc(d.plan)}">${pp(d.plan)}</span></td>`:""}<td class="l csd">${cstrip(B, d.dc, st?st.eff:null, "rest of season", hl, moveNums(B, "ros", d.gets, d.gives))}</td><td class="hv">${d.theirs==null?`<span class="zero">—</span>`:`<span class="v ${cls(B,d.theirs)}">${sg(B,d.theirs)}</span>`}</td></tr>`).join("")
     || `<tr><td class="l" colspan="${ncol}">${o.mode!=="cat" && !(o.give||o.get) ? "Pick a player above." : "Nothing matches these filters."}</td></tr>`}</tbody>`;
 }
@@ -4522,7 +4525,7 @@ function renderFAList(B, list0, src){
   const planCell = r => !r.fp ? `<td class="hv"><span class="zero">—</span></td>`
     : `<td class="hv" title="${esc(`${HLONG[h]} plan gain: ${r.fp.drop ? `add ${r.name}, drop ${r.fp.drop}` : "plain add into an open spot"}`)}"><span class="v ${ppc(r.fp.plan)}">${pp(r.fp.plan)}</span>${r.fp.drop&&!pin?`<span class="sub2">for ${esc(last(r.fp.drop))}</span>`:""}</td>`;
   const gl = r => { const f = G && G.get(r.key); return `<td class="hv">${f ? glInput(r, f.games)+`<span class="sub2">${f.games?`${f.games.lo}–${f.games.hi}${f.games.src==="you"?" · yours":""}`:""}</span>` : ""}</td>`; };
-  $("fa").innerHTML = `<thead><tr>${th("fa","name","Player","l")}<th class="l" title="this week's games, one square per day: filled at home, outlined away, dotted if questionable; hover for the opponent">Games</th>${SB.HORIZONS.map(x=>th("fa",x,`<span title="change in expected categories won ${x==="ros"?"per average week, rest of season":x==="next"?"next week":"this week"}, with his best swap; sorting also switches the bars">${HL[x]}</span>`,"hcol")).join("")}${PL?th("fa","plan",`<span title="plan gain, points of ${HLONG[h].toLowerCase()} odds under that plan">Plan</span>`,"hcol"):""}${cstripHead(B, "fa", lab, `each category's change in your ${HLONG[h].toLowerCase()} odds with his best swap; click a category to sort`)}${G?`<th class="hcol" title="games left: the board's number (type yours), with the bad-case to good-case range">Games left</th>`:""}</tr></thead><tbody>${
+  $("fa").innerHTML = `<thead><tr>${th("fa","name","Player","l")}<th class="l" title="this week's games, one square per day: filled at home, outlined away, dotted if questionable; hover for the opponent">Games</th>${SB.HORIZONS.map(x=>th("fa",x,`<span title="change in expected categories won ${x==="ros"?"per average week, rest of season":x==="next"?"next week":"this week"}, with his best swap; sorting also switches the bars">${HL[x]}</span>`,"hcol")).join("")}${PL?th("fa","plan",`<span title="plan gain, points of ${HLONG[h].toLowerCase()} odds under that plan">Plan</span>`,"hcol"):""}${cstripHead(B, "fa", lab, `each category's change in your ${HLONG[h].toLowerCase()} odds with his best swap; click a category to sort`, true)}${G?`<th class="hcol" title="games left: the board's number (type yours), with the bad-case to good-case range">Games left</th>`:""}</tr></thead><tbody>${
     list.slice(0,80).map(r=>{ const sw = s.k==="plan" && r.fp ? r.fp : r.fx;
       const attrs = sw ? `data-fapick="${esc(r.key)}" data-fadrop="${esc(sw.dropKey||"")}" data-fah="${h}"` : `data-pick="add:${esc(r.key)}"`;
       const vd = pin || (sw && sw.dropKey) || "", vdr = vd ? rowOf(B, vd) : null;
