@@ -3528,7 +3528,7 @@ else root.SB = api;
         return c.sha;
       } catch(e){
         if (e.status !== 422 || tries >= 4) throw e;
-        await sleep(800 * (tries + 1));   /* someone else committed first (the snippet, another device): build on the new head */
+        await sleep(((typeof window!=='undefined' && window.SB_RETRY_MS) || 800) * (tries + 1));   /* someone else committed first (the snippet, another device): build on the new head */
       }
     }
   };
@@ -3972,7 +3972,24 @@ $("copyseason").addEventListener("click", copyFrom("seasonsrc","copyseasonmsg"))
 $("copyseasonold").addEventListener("click", copyFrom("seasonsrcold","copyseasonmsg"));
 
 /* ---------- compute ---------- */
-const VOLC = {};
+/* past-week replays (the backtest): they only change with a new pull, new settings or new board code, so the result is
+   kept in this browser and reused on every open and click (before Dec 22 each open replayed every past week twice) */
+const BTC = (()=>{ let mem = {};
+  try { mem = JSON.parse(localStorage.getItem("seasonboard.bt")||"{}") || {}; } catch(e){ mem = {}; }
+  let code = 0; for (const sc of document.querySelectorAll("script")){ const t = sc.textContent||""; for (let i=0;i<t.length;i++) code = (code*31 + t.charCodeAt(i))|0; }
+  const keyOf = (id, snap, st) => [id, snap && snap.ts, st && st.ts, JSON.stringify(st||null).length, code].join("|");
+  const sum = x => x ? {weeks:x.weeks, n:x.n, mae:x.mae, naive:x.naive, brier:x.brier, gamesExpected:x.gamesExpected, gamesPlayed:x.gamesPlayed,
+    me: x.me ? {expected:x.me.expected, actual:x.me.actual} : null} : null;
+  const save = () => { try { localStorage.setItem("seasonboard.bt", JSON.stringify(mem)); } catch(e){} };
+  return {
+    get(id, snap, st, part){ const e = mem[keyOf(id, snap, st)]; return e && e[part]!==undefined ? e[part] : undefined; },
+    put(id, snap, st, part, R){ const k = keyOf(id, snap, st);
+      for (const old of Object.keys(mem)) if (old.split("|")[0]===String(id) && old!==k) delete mem[old];   /* one entry per league */
+      const e = mem[k] || (mem[k] = {});
+      if (part==="now"){ e.volume = R && R.volume ? R.volume : {rates:null}; e.now = sum(R); } else e.old = sum(R);
+      save(); }
+  };
+})();
 function board(){
   const id = S.cur, snap = D.snaps[id], st = D.settings[id];
   const gm = gamesFor(id);
@@ -3984,10 +4001,9 @@ function board(){
   if (!snap){ CACHE.err = {hard:true, text:`No snapshot yet for ${nameOf(id)}${LOADERR["season/source_"+id] ? ` (the saved one couldn't be read: ${LOADERR["season/source_"+id]})` : ""}. Run the season snippet on the league's Yahoo page (Copy season snippet is under "How to read this"), press its green button, and paste here.`}; return CACHE; }
   if (!snap.players){ CACHE.err = {hard:true, text:"This snapshot is from the old snippet. Run the current season snippet and paste again."}; return CACHE; }
   /* each team's volume rate from its finished weeks (one backtest pass per pull, kept for that pull) */
-  const vk = id+"|"+snap.ts+"|"+(st&&st.ts);
-  if (!VOLC[vk]){ try { const R = SB.backtest(CACHE.league, snap, {}); VOLC[vk] = R && R.volume ? R.volume : {rates:null}; } catch(e){ VOLC[vk] = {rates:null}; console.error(e); } }
-  CACHE.volume = VOLC[vk];
-  try { CACHE.board = SB.computeBoard(CACHE.league, snap, {source:S.source, includeToday:S.incToday, games:gm, vol:VOLC[vk].rates}); }
+  if (BTC.get(id, snap, st, "volume")===undefined){ try { BTC.put(id, snap, st, "now", SB.backtest(CACHE.league, snap, {})); } catch(e){ BTC.put(id, snap, st, "now", null); console.error(e); } }
+  CACHE.volume = BTC.get(id, snap, st, "volume");
+  try { CACHE.board = SB.computeBoard(CACHE.league, snap, {source:S.source, includeToday:S.incToday, games:gm, vol:CACHE.volume.rates}); }
   catch(e){ CACHE.err = {hard:true, text: e instanceof SB.LeagueError ? e.message : "The board hit an error: "+e.message}; if (!(e instanceof SB.LeagueError)) console.error(e); }
   try { CACHE.ranges = SB.gameRanges(CACHE.league, snap, S.source); } catch(e){ CACHE.ranges = null; console.error(e); }
   return CACHE;
@@ -4036,7 +4052,7 @@ function render(){
   $("wbadge").hidden = !W.length; $("wbadge").textContent = W.length ? String(W.length) : "";
   $("gearbtn").title = W.length ? `Data and settings · ${W.length} note${W.length>1?"s":""} about this snapshot` : "Data and settings";
   const ev = move(B);
-  renderStrip(B); renderBars(B); renderReality(B); renderMove(B, ev); renderTrades(B, ev); renderRoster(B); renderFA(B); hdrH(); renderSpread();
+  renderStrip(B); renderBars(B); renderReality(B); renderMove(B, ev); if (S.tab==="trades") renderTrades(B, ev); renderRoster(B);   /* trades only when that tab shows: it's the slow part, and switching tabs draws it */ renderFA(B); hdrH(); renderSpread();
 }
 
 function renderStrip(B){
@@ -4179,18 +4195,20 @@ function renderBars(B){
 }
 /* ---------- model vs results: what the board expects next to what has happened ---------- */
 /* Backtest on finished weeks (core backtest()): the current model and the old one, once per pull. About a second, so the panel draws first and fills this in. */
-let BT = {key:null, R:null};
 function backtestFor(B){
-  const snap = D.snaps[S.cur], key = [S.cur, snap && snap.ts, JSON.stringify(D.settings[S.cur]||null).length].join("|");
-  if (BT.key===key) return BT.R;
-  let R = null;
-  try { const now = SB.backtest(B.league, snap, {}); if (now){ const old = SB.backtest(B.league, snap, {avail:false, spread:1}); R = {now, old}; } } catch(e){ console.error(e); }
-  BT = {key, R}; return R;
+  const id = S.cur, snap = D.snaps[id], st = D.settings[id];
+  let now = BTC.get(id, snap, st, "now");
+  if (now===undefined){ try { BTC.put(id, snap, st, "now", SB.backtest(B.league, snap, {})); } catch(e){ BTC.put(id, snap, st, "now", null); console.error(e); } now = BTC.get(id, snap, st, "now"); }
+  if (!now) return null;
+  let old = BTC.get(id, snap, st, "old");
+  if (old===undefined){ try { BTC.put(id, snap, st, "old", SB.backtest(B.league, snap, {avail:false, spread:1})); } catch(e){ BTC.put(id, snap, st, "old", null); console.error(e); } old = BTC.get(id, snap, st, "old"); }
+  return old ? {now, old} : null;
 }
+const btReady = () => { const id = S.cur; return BTC.get(id, D.snaps[id], D.settings[id], "old")!==undefined; };
 function backtestLine(B){
-  const snap = D.snaps[S.cur], key = [S.cur, snap && snap.ts, JSON.stringify(D.settings[S.cur]||null).length].join("|");
-  if (BT.key!==key){ setTimeout(()=>{ const C = CACHE.board; if (C && !C.pts){ backtestFor(C); $("real-bt").innerHTML = backtestLine(C); } }, 30); return "Checking the board against past weeks…"; }
-  const R = BT.R; if (!R) return snap && snap.gamelog ? "" : "The next pull adds each player's game log, and the board checks itself against past weeks from it.";
+  const snap = D.snaps[S.cur];
+  if (!btReady()){ setTimeout(()=>{ const C = CACHE.board; if (C && !C.pts){ backtestFor(C); $("real-bt").innerHTML = backtestLine(C); } }, 30); return "Checking the board against past weeks…"; }
+  const R = backtestFor(B); if (!R) return snap && snap.gamelog ? "" : "The next pull adds each player's game log, and the board checks itself against past weeks from it.";
   const n = R.now, o = R.old, f = x => x.toFixed(2), half = B.league.cats.length/2;
   return `Checked on ${n.weeks} finished week${n.weeks>1?"s":""}, using only what was known before each week: the board's expected categories were off by <b>${f(n.mae)}</b> a week per team (old board ${f(o.mae)}, guessing ${half} for every team ${f(n.naive)}). Games played: it expected ${Math.round(n.gamesExpected)}, players played ${n.gamesPlayed} (old board ${Math.round(o.gamesExpected)}).${n.me ? ` For you it expected ${f(n.me.expected)} a week and you won ${f(n.me.actual)}.` : ""}`;
 }
@@ -4300,7 +4318,9 @@ function setGames(key, val){
   if (val==="" || !isFinite(n)) delete g[key]; else g[key] = Math.max(0, n);
   S.games[S.cur] = g; save(); putStrat(); refresh();
 }
-function putStrat(){ if (DB && DB.git){ clearTimeout(mirrorT); mirrorT = setTimeout(mirror, 1500); } dbPut("season/strategy_"+S.cur, {labels:(S.strat||{})[S.cur]||{}, wplan:(S.wplan||{})[S.cur]||{}, games:gamesFor(S.cur), updatedAt:Date.now()}); }
+/* a plan change is written to git this long after the last click, so fast clicks make one commit (tests set it shorter) */
+const SAVE_MS = (typeof window!=="undefined" && window.SB_SAVE_MS) || 1500;
+function putStrat(){ if (DB && DB.git){ clearTimeout(mirrorT); mirrorT = setTimeout(mirror, SAVE_MS); } dbPut("season/strategy_"+S.cur, {labels:(S.strat||{})[S.cur]||{}, wplan:(S.wplan||{})[S.cur]||{}, games:gamesFor(S.cur), updatedAt:Date.now()}); }
 const glInput = (r, g) => g ? `<input class="gl" type="number" min="0" max="${g.rem}" data-gl="${esc(r.key||r)}" value="${g.gp}" title="games left: Yahoo ${g.yahoo}, the board ${g.src==="you"?"uses yours":"uses "+g.gp+(g.src==="yahoo+last season"?", pulled toward last season's games rate":"")}; range ${g.lo} to ${g.hi} of ${g.rem}. Type a number to set it; clear it to go back.">` : "";
 const ord = n => n + ((n%100>=11 && n%100<=13) ? "th" : ({1:"st",2:"nd",3:"rd"}[n%10] || "th"));
 const userStrat = () => (S.strat && S.strat[S.cur]) || {};
