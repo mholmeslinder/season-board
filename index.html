@@ -2478,6 +2478,7 @@ function computeBoard(league, snap, opts){
   const me = snap.me && teams[snap.me] ? snap.me : Object.keys(teams)[0];
   if (!me) throw new LeagueError("The snapshot has no rosters.");
   const mine = teams[me];
+  const homeOf = new Map(); for (const [t, rs] of Object.entries(teams)) for (const r of rs) homeOf.set(r.key, t);
 
   /* ---------- team evaluation for one horizon ----------
      force: {key: playChance} overrides, used for "if he's back". */
@@ -2485,10 +2486,16 @@ function computeBoard(league, snap, opts){
   const fitOf = r => league.slots.map(s=>slotFits(s,r));
   /* IL refill: players who are out now (tagged Out, or missed their team's last 2+ games) can go to an open IL
      slot, and a waiver pickup plays the games they're expected to miss for being hurt (never more games than the
-     hurt player would have played in that time). Same rule for every team. */
-  function refill(rows, h, force){
+     hurt player would have played in that time). Same rule for every team.
+     Only for a player already on that team (team given): adding a hurt player and then a pickup for his spot is two
+     moves, so the pickup's games are not the added player's value (before Dec 22 a deep-bench free agent topped the
+     free-agent list on a pickup he brought with him). Not for a player dropped to make room for an IL return (skip).
+     Only a player tagged Out counts (Yahoo's IL takes only those): missing games without the tag, like a bench player the
+     coach doesn't use, doesn't open an IL slot. Before Dec 22 missing his team's last 2 games counted too. */
+  function refill(rows, h, force, team, skip){
     if (!REP) return [];
-    const isHurt = r => r.av && r.x && (r.out || r.av.s>=2) && !(force && force[r.key]!=null);
+    const isHurt = r => r.av && r.x && r.out && !(force && force[r.key]!=null)
+      && (team==null || homeOf.get(r.key)===team) && !(skip && skip.has(r.key));
     if (h==="ros"){
       const old = opts.rosIL==="all", openR = old ? ilCount : ilCount - rows.filter(r=>onIL(r)).length; if (openR<=0) return [];
       const c = rows.filter(r=>(old || !onIL(r)) && isHurt(r)).map(r=>({r, miss: Math.max(0, 1 - r.rosInfo.share/Math.max(r.av.a,1e-6))})).filter(c=>c.miss>0.02)
@@ -2513,7 +2520,9 @@ function computeBoard(league, snap, opts){
     const act = rows.filter(r=>r.x && !onIL(r)), plus = act.map(r=>({r, g:r.rosInfo.weekly})), minus = [];
     const back = rows.filter(r=>r.x && onIL(r)).sort((a,b)=>b.val1-a.val1);
     const pool = act.slice().sort((a,b)=>a.val1-b.val1);
+    let free = Math.max(0, league.size - act.length);   /* an open roster spot takes a return with no drop */
     for (const r of back){
+      if (free > 0){ free--; plus.push({r, g:r.rosInfo.weekly}); continue; }
       const w = pool[0]; if (!w || !(r.val1 > w.val1)) continue;
       pool.shift();
       const frac = r.av ? Math.min(1, r.rosInfo.share/Math.max(r.av.a,1e-6)) : Math.min(1, r.rosInfo.share);
@@ -2525,17 +2534,17 @@ function computeBoard(league, snap, opts){
      expects from its roster (lineups, streaming, IL use). Scales the projected part only, never banked stats. */
   const volOf = t => (opts.vol && t!=null && opts.vol[t]) || 1;
   function teamWeek(rows, h, force, team){
-    const T = teamWeek0(rows, h, force), f = volOf(team);
+    const T = teamWeek0(rows, h, force, team), f = volOf(team);
     if (f===1) return T;
     return {v: M.add(M.zero(), T.v, f), fp: T.fp*f, st: T.st, vol: f};
   }
-  function teamWeek0(rows, h, force){
+  function teamWeek0(rows, h, force, team){
     if (h==="ros"){
       /* active players at their expected games, injured IL players from their return (see rosPlan); daily overlap ignored */
       let v = M.zero(), fp = 0; const RP = rosPlan(rows);
       for (const {r, g} of RP.plus){ if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, g, 0, r.x.tau)); fp += r.x.fp*g; }
       for (const {r, g} of RP.minus){ if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, g, 0, r.x.tau), -1); fp -= r.x.fp*g; }
-      for (const f of refill(rows, h, force)){ if (!pts) M.add(v, M.playerVec(REP.pg, REP.L, f.g, 0, REP.tau)); fp += REP.fp*f.g; }
+      for (const f of refill(rows, h, force, team)){ if (!pts) M.add(v, M.playerVec(REP.pg, REP.L, f.g, 0, REP.tau)); fp += REP.fp*f.g; }
       return {v, fp, st:null};
     }
     const act = rows.filter(r=>r.x && !onIL(r));
@@ -2545,8 +2554,10 @@ function computeBoard(league, snap, opts){
     const back = new Map(), cut = new Map(), IL_BACK = 0.3;
     if (opts.rosIL!=="all"){
       const pool = act.slice().sort((a,b)=>(a.val1||0)-(b.val1||0));
+      let free = Math.max(0, league.size - act.length);   /* an open roster spot takes a return with no drop */
       for (const r of rows.filter(r=>r.x && onIL(r)).sort((a,b)=>(b.val1||0)-(a.val1||0))){
         const first = (r.g[h]||[]).find(g=>g.prob>=IL_BACK); if (!first) continue;   /* a 10% chance isn't worth a drop */
+        if (free > 0){ free--; back.set(r.key, first.d); continue; }
         const w = pool[0]; if (!w || !((r.val1||0) > (w.val1||0))) continue;
         pool.shift(); back.set(r.key, first.d); cut.set(w.key, first.d);
       }
@@ -2555,7 +2566,7 @@ function computeBoard(league, snap, opts){
     const ps = act.concat(ret).map(r=>({key:r.key, val:r.val1, fit:r._fit||(r._fit=fitOf(r)),
       games:r.g[h].filter(g=>(!back.has(r.key) || g.d>=back.get(r.key)) && (!cut.has(r.key) || g.d<cut.get(r.key)))
         .map(g=>({d:g.d, w: force && force[r.key]!=null ? force[r.key] : g.prob})).filter(g=>g.w>0)}));
-    const reps = refill(rows, h, force);
+    const reps = refill(rows, h, force, team, cut);
     const st = dailyStarts(ps.concat(reps), slotsN, opts.lineup==='old');
     let v = M.zero(), fp = 0;
     for (const r of act.concat(ret)){ const s = st.get(r.key); if (!s || !s.eff) continue;
@@ -3064,7 +3075,7 @@ function computeBoard(league, snap, opts){
     }
     const teamV = {};
     for (const [t, rows] of Object.entries(teams))
-      { const fillG = refill(rows, "ros").reduce((a,f)=>a+f.g,0);
+      { const fillG = refill(rows, "ros", null, t).reduce((a,f)=>a+f.g,0);
         const f = volOf(t);
         const RP = rosPlan(rows);
         teamV[t] = Array.from({length:NDRAW}, (_,d)=>{ const v = M.zero(); for (const {r} of RP.plus) M.add(v, r.x.pg, g.get(r.key)[d]*f); for (const {r, g:gm} of RP.minus) M.add(v, r.x.pg, -gm*f); if (fillG) M.add(v, REP.pg, fillG*f); return v; }); }
