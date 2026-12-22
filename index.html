@@ -1352,7 +1352,7 @@ table.needs tr.picked td.nm{font-weight:600}
       n.onclick=function(){p.remove(); done(false);};
       document.body.appendChild(p); k.focus();
     });};
-    /* helpers for the git save: same file layout as the repo's Python tool (one entry per line, sorted keys) */
+    /* helpers for the git save: the repo's file layout (one entry per line, sorted keys; the board page writes the same, see dumpsLines) */
     var sbSort=function(v){ if(Array.isArray(v)) return v.map(sbSort); if(v&&typeof v==='object'){var o={};Object.keys(v).sort().forEach(function(k){o[k]=sbSort(v[k]);});return o;} return v; };
     var sbJ=function(v){ return JSON.stringify(sbSort(v)); };
     var sbDumpsLines=function(obj){
@@ -2024,25 +2024,40 @@ const oddsLabel = p => p==null ? "—" : p<0.05 ? "unlikely" : p>0.95 ? "likely"
    Each day, players with a game compete for starting slots. Higher value claims first and a player
    only sits if no reshuffle (augmenting path) fits him. players: [{key, val, fit:[bool per slot],
    games:[{d,w}]}]. Returns Map key -> {n, eff, q, sat:[days]}. */
+/* each day, fill the lineup slots (fit[s]: player can play slot s) from the players with a game, best first.
+   A game he may miss (w < 1) doesn't hold a slot for sure: when he sits out, the next player gets it. When
+   everyone with a game fits, each counts his chance of playing. When they don't, the day's capacity is the most
+   of them the slots can hold at once, and a player starts when fewer than that many better players play:
+   his expected starts are w x P(fewer than capacity of the players ranked above him play), counted exactly
+   over their chances (positions enter through the capacity). eff = expected games that count; n = days he
+   likely starts (at least half his chance of playing); sat = days he likely sits for a full lineup. */
 function dailyStarts(players, nSlots){
   const out = new Map(players.map(p=>[p.key, {n:0, eff:0, q:0, sat:[]}]));
   const byDay = new Map();
   for (const p of players) for (const g of p.games){ if (!byDay.has(g.d)) byDay.set(g.d, []); byDay.get(g.d).push({p, g}); }
   for (const d of [...byDay.keys()].sort()){
-    const today = byDay.get(d).sort((a,b)=>(b.p.val-a.p.val) || (a.p.key<b.p.key?-1:1));
+    const all = byDay.get(d).sort((a,b)=>(b.p.val-a.p.val) || (a.p.key<b.p.key?-1:1));
     const owner = new Array(nSlots).fill(-1);
     const tryAssign = (u, seen) => {
-      const f = today[u].p.fit;
+      const f = all[u].p.fit;
       for (let s=0; s<nSlots; s++){
         if (!f[s] || seen[s]) continue; seen[s]=true;
         if (owner[s]<0 || tryAssign(owner[s], seen)){ owner[s]=u; return true; }
       }
       return false;
     };
-    today.forEach((x,u)=>{
-      const o = out.get(x.p.key);
-      if (tryAssign(u, new Array(nSlots).fill(false))){ o.n++; o.eff+=x.g.w; o.q+=x.g.w*(1-x.g.w); }
-      else o.sat.push(d);
+    let cap = 0; all.forEach((x,u)=>{ if (tryAssign(u, new Array(nSlots).fill(false))) cap++; });
+    let dist = [1];   // chance that k of the players ranked above play
+    all.forEach((x,u)=>{
+      const o = out.get(x.p.key), w = x.g.w;
+      let e;
+      if (cap===all.length) e = w;
+      else { let below = 0; for (let k=0; k<Math.min(cap, dist.length); k++) below += dist[k]; e = w*below; }
+      const nd = new Array(dist.length+1).fill(0);
+      for (let k=0;k<dist.length;k++){ nd[k] += dist[k]*(1-w); nd[k+1] += dist[k]*w; }
+      dist = nd;
+      o.eff += e; o.q += e*(1-e);
+      if (w>0 && e >= 0.5*w) o.n++; else o.sat.push(d);
     });
   }
   return out;
@@ -2127,15 +2142,36 @@ function avSeq(own, nba, TG, upTo){
   days = [...new Set(days.concat([...set]))].sort((a,b)=>a-b);
   return days.map(d=>set.has(d) ? 1 : 0);
 }
-function avFit(snap, upTo, K){
+/* who has been on a fantasy roster, and from when: name -> day number (from gamelogMeta.start) of the end of the
+   first finished week he was rostered; players on the pull's current rosters count from the day before today.
+   The box scores include deep-bench players who sit for coach's decisions; fits meant for players people roster
+   use only these, and only those rostered before the day being predicted. */
+function rosterSeen(snap, upTo){
+  const meta = snap && snap.gamelogMeta; if (!meta) return null;
+  const dn = iso => Math.round((Date.parse(iso+"T12:00:00Z")-Date.parse(meta.start+"T12:00:00Z"))/864e5);
+  const m = new Map(), put = (n, d) => { if (n && !(m.get(n) <= d)) m.set(n, d); };
+  for (const W of Object.values(snap.results||{})){
+    if (!W || !W.teams || !(W.days||[]).length) continue;
+    const end = dn(W.days[W.days.length-1]);
+    for (const t of Object.values(W.teams)) for (const r of (t.roster||[])) put(r[0], end);
+  }
+  if (upTo!=null) for (const ros of Object.values(snap.rosters||{})) for (const r of (ros||[])) put(r.name, upTo-1);
+  return m;
+}
+const AV_MIN_SEEN = 300;   // rostered-player games needed before the fit uses them alone (else everyone)
+function avFit(snap, upTo, K, seen){
   const G = snap && snap.gamelog, TG = snap && snap.teamGames;
   if (!G || !TG || !snap.gamelogMeta) return null;
   K = K==null ? AV_K : K;
-  const seqs = [];
-  for (const [key, gl] of Object.entries(G)){
-    const nba = key.split("|").pop(), q = avSeq(gl.map(g=>g[0]), nba, TG, upTo);
-    if (q.length) seqs.push(q);
-  }
+  const build = only => { const out = [];
+    for (const [key, gl] of Object.entries(G)){
+      if (only && !(only.get(key.split("|")[0]) < upTo)) continue;
+      const nba = key.split("|").pop(), q = avSeq(gl.map(g=>g[0]), nba, TG, upTo);
+      if (q.length) out.push(q);
+    }
+    return out; };
+  let seqs = seen ? build(seen) : null, rostered = !!seen;
+  if (!seqs || seqs.reduce((a,q)=>a+q.length,0) < AV_MIN_SEEN){ seqs = build(null); rostered = false; }
   let pl = 0, n = 0; for (const q of seqs){ pl += q.reduce((a,b)=>a+b,0); n += q.length; }
   if (n < 50) return null;
   const m0 = pl/n;
@@ -2154,7 +2190,7 @@ function avFit(snap, upTo, K){
   const T = P.map((row,s)=>row.map((p,j)=>(p+10)/(E[s][j]+10)));
   const N = E.map(row=>row.slice());
   for (let s=1;s<ns;s++) for (let j=1;j<nj;j++) T[s][j] = Math.max(T[s][j], T[s][j-1]);
-  return {m0, K, T, N, upTo, start: snap.gamelogMeta.start};
+  return {m0, K, T, N, upTo, start: snap.gamelogMeta.start, rostered, n};
 }
 /* one player: chance he plays each of his team's next games (index j = 0 is the next one), weighted by how
    much of a game he gives (first game back is lighter). status is Yahoo's tag at pull time (live board only). */
@@ -2192,6 +2228,52 @@ function avPlayer(fit, gl, nba, TG, upTo, status){
   };
   const share = rem => { rem = Math.max(1, Math.round(rem)); let t = 0; for (let j=0;j<rem;j++) t += w(j); return t/rem; };
   return {a, s, played, of:n, out, back, known, p:raw, w, share};
+}
+
+/* ---------- line calibration ----------
+   How each box-score line (the blend of this season and last, no Yahoo projection) has done on the next week:
+   at every week cut before upTo, each rostered player's line from the games before the cut against his per-game
+   numbers in the 7 days after it, one weighted fit per stat: actual = mean + slope x (line - mean line).
+   Slope under 1 means lines run too far from average (good players overrated, weak ones underrated); the means
+   carry any overall lean. The slope is pulled toward 1 by LF_K player-weeks of evidence. */
+const LF_K = 200, LF_KEYS = ["fgm","fga","ftm","fta","tpm","pts","reb","ast","stl","blk","to"];
+function seasonLineOf(gl, cols){
+  if (!gl.length) return null;
+  const s = new Array(BASE.length).fill(0); s[0] = gl.length;
+  for (let i=1;i<BASE.length;i++){ const c = cols.indexOf(BASE[i]); if (c<0) continue; for (const g of gl) s[i] += g[c]; s[i] /= gl.length; }
+  return s;
+}
+function lineFit(snap, upTo, seen){
+  const G = snap && snap.gamelog, meta = snap && snap.gamelogMeta;
+  if (!G || !meta || !meta.cols || upTo==null) return null;
+  const cols = meta.cols, byName = new Map();
+  for (const p of Object.values(snap.players||{})) if (p && p.name) byName.set(p.name, p);
+  const acc = {}; for (const k of LF_KEYS) acc[k] = [0,0,0,0,0];   // weight, sum x, sum y, sum xx, sum xy
+  let nPW = 0;
+  for (const [key, gl0] of Object.entries(G)){
+    const name = key.split("|")[0];
+    if (seen && !(seen.get(name) < upTo)) continue;
+    const gl = gl0.filter(g=>g[0]<upTo), p = byName.get(name), prev = p && p.s ? p.s.prev : null;
+    for (let c=7; c+7<=upTo; c+=7){
+      const win = gl.filter(g=>g[0]>=c && g[0]<c+7); if (!win.length) continue;
+      const Lu = lineFor({s:{season:seasonLineOf(gl.filter(g=>g[0]<c), cols), prev}}, "blend"); if (!Lu) continue;
+      const y = seasonLineOf(win, cols), w = win.length; nPW++;
+      LF_KEYS.forEach(k=>{ const i = BASE.indexOf(k), x = Lu.v[i], v = y[i]; if (x==null || v==null) return;
+        const a = acc[k]; a[0]+=w; a[1]+=w*x; a[2]+=w*v; a[3]+=w*x*x; a[4]+=w*x*v; });
+    }
+  }
+  if (nPW < 100) return null;
+  const fit = {};
+  for (const k of LF_KEYS){ const [w, sx, sy, sxx, sxy] = acc[k]; if (!w) continue;
+    const mx = sx/w, my = sy/w, vx = sxx/w - mx*mx, cxy = sxy/w - mx*my;
+    const b = vx>1e-9 ? cxy/vx : 1;
+    fit[k] = {mx, my, b: 1 + (b-1)*nPW/(nPW+LF_K), raw: b}; }
+  return {fit, n:nPW, upTo};
+}
+function applyLineFit(LF, L){
+  const o = Object.assign({}, L);
+  for (const [k, f] of Object.entries(LF.fit)) if (o[k]!=null) o[k] = Math.max(0, f.my + f.b*(o[k]-f.mx));
+  return o;
 }
 
 function isoAddDays(iso, n){ const d=new Date(iso+"T12:00:00Z"); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); }
@@ -2237,9 +2319,14 @@ function computeBoard(league, snap, opts){
 
   /* per-player lines */
   const P = new Map();
+  /* box-score lines (the blend without a Yahoo projection) get the line calibration (see lineFit); Yahoo's own
+     projections are left as Yahoo gives them, since past projections weren't saved to check them against */
+  const LFday = snap.gamelogMeta && snap.gamelogMeta.start ? Math.round((Date.parse((opts.today || snap.today || new Date().toISOString().slice(0,10))+"T12:00:00Z")-Date.parse(snap.gamelogMeta.start+"T12:00:00Z"))/864e5) : null;
+  const LF = opts.lineFit===false || opts.source!=="blend" ? null : (opts.lineFitData || lineFit(snap, LFday, opts.avSeen || rosterSeen(snap, LFday)));
   for (const [key,p] of Object.entries(players)){
     const Lu = lineFor(p, opts.source); if (!Lu) continue;
-    const L = toLine(Lu.v);
+    const hasProj = p.s && p.s.proj && p.s.proj[0] > 0;
+    const L = LF && !hasProj ? applyLineFit(LF, toLine(Lu.v)) : toLine(Lu.v);
     P.set(key, {L, used:Lu.used, gp:Lu.gp, tau:tauFor(p,Lu), pg:M.perGame(L),
       fp: BASE.reduce((a,k)=>a+(W[k]||0)*L[k],0), s:p.s||{}, min:p.min||null});
   }
@@ -2319,7 +2406,7 @@ function computeBoard(league, snap, opts){
   const AVS = snap.gamelogMeta && snap.gamelogMeta.start;
   const dayNo = iso => Math.round((Date.parse(iso+"T12:00:00Z")-Date.parse(AVS+"T12:00:00Z"))/864e5);
   const upTo = AVS ? dayNo(today) : 0;
-  const AVF = opts.avail===false || !AVS ? null : (opts.avFit || avFit(snap, upTo, opts.avK));
+  const AVF = opts.avail===false || !AVS ? null : (opts.avFit || avFit(snap, upTo, opts.avK, opts.avRostered===false ? null : (opts.avSeen || rosterSeen(snap, upTo))));
   const glByName = new Map();
   if (AVF) for (const k of Object.keys(snap.gamelog)){ const n = k.split("|")[0]; glByName.set(n, glByName.has(n) ? null : k); }
   const glOf = p => AVF ? (snap.gamelog[keyOf(p)] || (glByName.get(p.name) ? snap.gamelog[glByName.get(p.name)] : null)) : null;
@@ -2454,7 +2541,7 @@ function computeBoard(league, snap, opts){
   }
 
   /* a backtest only needs the matchup odds */
-  if (opts.lite) return {H, teams, me, M, AVF, REP};
+  if (opts.lite) return {H, teams, me, M, AVF, REP, LF};
 
   /* ---------- values ---------- */
   const activeCap = league.size;
@@ -2908,7 +2995,8 @@ function computeBoard(league, snap, opts){
     const teamV = {};
     for (const [t, rows] of Object.entries(teams))
       { const fillG = refill(rows, "ros").reduce((a,f)=>a+f.g,0);
-        teamV[t] = Array.from({length:NDRAW}, (_,d)=>{ const v = M.zero(); for (const r of rows) if (r.x) M.add(v, r.x.pg, g.get(r.key)[d]); if (fillG) M.add(v, REP.pg, fillG); return v; }); }
+        const f = volOf(t);
+        teamV[t] = Array.from({length:NDRAW}, (_,d)=>{ const v = M.zero(); for (const r of rows) if (r.x) M.add(v, r.x.pg, g.get(r.key)[d]*f); if (fillG) M.add(v, REP.pg, fillG*f); return v; }); }
     const opps = Array.from({length:NDRAW}, (_,d)=>Object.keys(teams).filter(t=>t!==me).map(t=>teamV[t][d]));
     DR = {g, teamV, opps, n:NDRAW};
     return DR;
@@ -2931,7 +3019,7 @@ function computeBoard(league, snap, opts){
     if (!gv || !xv || !gv.x || !xv.x) return null;
     const gains = new Float64Array(D.n), gg = D.g.get(gv.key), xg = D.g.get(xv.key);
     for (let d=0; d<D.n; d++){
-      const v = M.add(M.add(M.add(M.zero(), D.teamV[me][d]), gv.x.pg, -gg[d]), xv.x.pg, xg[d]);
+      const v = M.add(M.add(M.add(M.zero(), D.teamV[me][d]), gv.x.pg, -gg[d]*volOf(me)), xv.x.pg, xg[d]*volOf(me));
       gains[d] = stratDelta(B0.base[d], M.vsField(v, D.opps[d]), labels).total;
     }
     const lo = quant(gains,0.1), mid = quant(gains,0.5), hi = quant(gains,0.9);
@@ -2961,8 +3049,8 @@ function computeBoard(league, snap, opts){
       if (xg){
         const gains = new Float64Array(D.n);
         for (let i=0; i<D.n; i++){
-          const v = M.add(M.add(M.zero(), D.teamV[me][i]), r.x.pg, xg[i]);
-          if (best.d && dg) M.add(v, best.d.x.pg, -dg[i]);
+          const v = M.add(M.add(M.zero(), D.teamV[me][i]), r.x.pg, xg[i]*volOf(me));
+          if (best.d && dg) M.add(v, best.d.x.pg, -dg[i]*volOf(me));
           gains[i] = stratDelta(B0.base[i], M.vsField(v, D.opps[i]), labels).total;
         }
         const lo = quant(gains,0.1), mid = quant(gains,0.5), hi = quant(gains,0.9);
@@ -2974,7 +3062,7 @@ function computeBoard(league, snap, opts){
     return out;
   }
 
-  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, AVF, REP, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
+  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
     suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
@@ -3047,7 +3135,7 @@ function backtest(league, snap, opts){
     .filter(W=>W && W.teams && W.final!==false && (W.days||[]).length);
   const colOf = (c, cols) => (cols||[]).find(x=>(c.disp && x.label===c.disp) || (c.sname && x.title===c.sname)) || (cols||[]).find(x=>canon(x.label)===canon(c.label)) || null;
   const byName = new Map(); for (const k of Object.keys(snap.players||{})) byName.set(snap.players[k].name, k);
-  const rows = [], games = [];
+  const rows = [], games = [], SEEN = rosterSeen(snap, null);
   /* volume: actual shot attempts (FGA + 0.44 FTA) against what the model expected without a volume rate, by team,
      from finished weeks before the one being predicted */
   const VK = opts.volK==null ? VOL_K : opts.volK, useVol = opts.volume!==false, VA = {}, VE = {};
@@ -3085,16 +3173,16 @@ function backtest(league, snap, opts){
     const teamDef = {}; for (const [t,ds] of Object.entries(TG)) teamDef[t] = {gp:ds.length};
     const hs = {players, rosters, fa, sched, opp:{}, started:{}, teamDef, today:W.days[0], week:{days:W.days, n:W.week},
       gamelog:G, teamGames:TG, gamelogMeta:snap.gamelogMeta};
-    let fit = null;
+    let fit = null, lfit = null;
     const vol = useVol ? volNow() : null, wkVol = [];
     for (const t of Object.values(W.teams)){
       if (t.bye || !t.opp || !rosters[t.team] || !rosters[t.opp]) continue;
       const s = Object.assign({}, hs, {me:t.team, matchup:{opp:t.opp, next:null}});
-      const B = computeBoard(league, s, Object.assign({source:"blend", includeToday:true, games:{}, lite:true, avFit:fit}, opts, {vol: vol ? vol.rates : null}));
-      if (B.AVF) fit = B.AVF;
+      const B = computeBoard(league, s, Object.assign({source:"blend", includeToday:true, games:{}, lite:true, avFit:fit, avSeen:SEEN, lineFitData:lfit}, opts, {vol: vol ? vol.rates : null}));
+      if (B.AVF) fit = B.AVF; if (B.LF) lfit = B.LF;
       const probs = B.H.week.base.probs, res = {};
       for (const c of cats){ const col = colOf(c, colsOf(W)); const x = col ? t.cats[col.label] : null; if (x) res[c.key] = x==="w" ? 1 : x==="t" ? .5 : 0; }
-      rows.push({week:W.week, team:t.team, opp:t.opp, actual:t.w+t.t/2, expected:B.H.week.base.score, probs, res, vol: vol ? (vol.rates[t.team]||1) : 1});
+      rows.push({week:W.week, team:t.team, opp:t.opp, actual:t.w+t.t/2, expected:B.H.week.base.score, probs, res, cs: B.M.catStats(B.H.week.base.v), tot: t.tot||null, vol: vol ? (vol.rates[t.team]||1) : 1});
       { const a = attOf(t.tot), e = expAtt(B.M, B.H.week.base.v); if (a!=null && e>0) wkVol.push([t.team, a, e/(vol ? (vol.rates[t.team]||1) : 1)]); }
       /* games: each player's expected games this week (his slot aside) against the games he played */
       const end = dayN(W.days[W.days.length-1]);
@@ -3169,7 +3257,7 @@ function reality(league, snap, B){
 
 const api = {LeagueError, YSTAT, OBJECTIVES, ELIG_FALLBACK, normalizeSettings, objectiveFor, slotFits, makeModel,
   dailyStarts, lineFor, computeBoard, oddsLabel, isoAddDays, ndtr, SOURCES, HORIZONS, Q_PLAY, isOut, isDoubt,
-  gameRanges, reality, backtest, avFit, avPlayer, SPREAD, volRatesFrom, expAtt, VOL_K};
+  gameRanges, reality, backtest, avFit, avPlayer, SPREAD, volRatesFrom, expAtt, VOL_K, rosterSeen, lineFit, applyLineFit};
 if (typeof module!=="undefined" && module.exports) module.exports = api;
 else root.SB = api;
 })(typeof window!=="undefined" ? window : globalThis);
@@ -3287,12 +3375,26 @@ else root.SB = api;
     if (kind !== "latest") return a === b;
     try { var x = JSON.parse(a), y = JSON.parse(b); delete x.writtenAt; delete y.writtenAt; return JSON.stringify(x) === JSON.stringify(y); } catch(e){ return false; }
   };
+  /* the repo's file layout, the same as the snippet's git save (sbDumpsLines): sorted keys, one entry per line,
+     so a pull saved from Yahoo and the same pull saved from the board give the same file */
+  var sortK = function(v){ if (Array.isArray(v)) return v.map(sortK); if (v && typeof v === "object"){ var o = {}; Object.keys(v).sort().forEach(function(k){ o[k] = sortK(v[k]); }); return o; } return v; };
+  var oneLine = function(v){ return JSON.stringify(sortK(v)); };
+  function dumpsLines(obj){
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return oneLine(obj) + "\n";
+    var out = ["{"], keys = Object.keys(obj).sort();
+    keys.forEach(function(k, i){ var v = obj[k], comma = i < keys.length-1 ? "," : "";
+      if (v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length){ out.push("  " + JSON.stringify(k) + ": {"); var sub = Object.keys(v).sort();
+        sub.forEach(function(sk, j){ out.push("    " + JSON.stringify(sk) + ": " + oneLine(v[sk]) + (j < sub.length-1 ? "," : "")); }); out.push("  }" + comma); }
+      else if (Array.isArray(v) && v.length){ out.push("  " + JSON.stringify(k) + ": ["); v.forEach(function(it, j){ out.push("    " + oneLine(it) + (j < v.length-1 ? "," : "")); }); out.push("  ]" + comma); }
+      else out.push("  " + JSON.stringify(k) + ": " + oneLine(v) + comma); });
+    out.push("}"); return out.join("\n") + "\n";
+  }
   var WHAT = {source: "pull pasted on the board", settings: "league settings", strategy: "plan labels", latest: "board view"};
   Store.prototype.write = function(path, data){
     var self = this, f = this.file(path);
     if (!f) return Promise.resolve();   /* season/index, season/latest: derived from the folders and board.json, nothing to keep */
     if (!this.canWrite) return Promise.reject(E(403, "the saved GitHub token can only read " + conf().repo));
-    var text = JSON.stringify(data, null, 1) + "\n";
+    var text = dumpsLines(data);
     if (f.kind === "source" && this.known[f.path]){   /* the snippet already committed this pull (or a newer one) */
       try { if ((JSON.parse(this.known[f.path]).ts || 0) >= (data.ts || 0)) return Promise.resolve(); } catch(e){}
     }
@@ -3361,7 +3463,7 @@ else root.SB = api;
   };
   Store.prototype.forget = function(){ root.localStorage.removeItem(KEY); root.location.reload(); };
 
-  root.SBGit = { open: function(){ return new Store().connect(); }, key: KEY, defaultRepo: defaultRepo };
+  root.SBGit = { open: function(){ return new Store().connect(); }, key: KEY, defaultRepo: defaultRepo, dumpsLines: dumpsLines };
 })(typeof window !== "undefined" ? window : globalThis);
 </script>
 <script>
