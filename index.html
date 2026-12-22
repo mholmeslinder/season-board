@@ -1944,8 +1944,10 @@ function slotFits(slot, p){
 /* How far a team's week can stray from its projection. The stat-by-stat spread above (DISP, rate error, games)
    misses what moves a real week most: lineup changes, streaming pickups, minutes swings. Checked against every
    finished week's real matchups (tool/model/backtest.js in season-board-data), win chances from that spread alone
-   were far too sure (said 97%, happened 70-84%), so the spread is widened by this factor. Set by the backtest. */
-const SPREAD = 3;
+   were far too sure (said 97%, happened 70-84%), so the spread is widened by this factor. Set by the backtest:
+   3 on Dec 17; 2 on Dec 22, once the backtest kept every rostered player and the volume rate was in (at 3 the
+   underdog was overrated: said 30%, won 19%; at 2 every band is within 4 points, tool/model/odds.js). */
+const SPREAD = 2;
 function makeModel(cats, spread){
   const S = spread==null ? SPREAD : spread;
   const counts = cats.filter(c=>c.kind==="count"), ratios = cats.filter(c=>c.kind==="ratio");
