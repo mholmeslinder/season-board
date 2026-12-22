@@ -3614,12 +3614,12 @@ function spStrip(p, stat, yMax, tone, label){
   const W = SPW-36, step = W/n, base = SPH-6, y = v => base - (SPH-14)*Math.min(1, v/yMax);
   const vs = p.games.map(g=>g[stat]).filter(v=>v!=null), avg = spStats(vs).mean;
   let s = `<line class="spbase" x1="0" x2="${W}" y1="${base}" y2="${base}"/>`;
-  if (avg!=null) s += `<line class="spavg" x1="0" x2="${W}" y1="${y(avg).toFixed(1)}" y2="${y(avg).toFixed(1)}"><title>Preview: his average: ${spF1(avg)}</title></line>`;
+  if (avg!=null) s += `<line class="spavg" x1="0" x2="${W}" y1="${y(avg).toFixed(1)}" y2="${y(avg).toFixed(1)}"><title>his average: ${spF1(avg)}</title></line>`;
   let lastX = null, lastV = null;
   it.forEach((x,i)=>{ const cx = (step*(i+.5)).toFixed(1), d = spISO(p.start, x.day);
-    if (!x.g){ s += `<text class="spx" x="${cx}" y="${base+4}" text-anchor="middle">×<title>Preview: ${esc(`${dow(d)} ${md(d)}: didn't play`)}</title></text>`; return; }
+    if (!x.g){ s += `<text class="spx" x="${cx}" y="${base+4}" text-anchor="middle">×<title>${esc(`${dow(d)} ${md(d)}: didn't play`)}</title></text>`; return; }
     const v = x.g[stat]; if (v==null) return; const cy = y(v).toFixed(1);
-    s += `<line x1="${cx}" x2="${cx}" y1="${base}" y2="${cy}" stroke="${tone}" stroke-width="1.5" opacity=".35"/><circle cx="${cx}" cy="${cy}" r="2.8" fill="${tone}"><title>Preview: ${esc(`${dow(d)} ${md(d)}: ${v} ${label}${x.g.min!=null?`, ${x.g.min} min`:""}`)}</title></circle>`;
+    s += `<line x1="${cx}" x2="${cx}" y1="${base}" y2="${cy}" stroke="${tone}" stroke-width="1.5" opacity=".35"/><circle cx="${cx}" cy="${cy}" r="2.8" fill="${tone}"><title>${esc(`${dow(d)} ${md(d)}: ${v} ${label}${x.g.min!=null?`, ${x.g.min} min`:""}`)}</title></circle>`;
     lastX = cx; lastV = v; });
   if (lastV!=null) s += `<text class="splast" x="${W+5}" y="${Math.max(10, Math.min(base, +y(lastV)+4))}">${lastV}</text>`;
   return spSvg(p, s, n);
@@ -3629,10 +3629,10 @@ function spTried(p, mk, ak, yMax, tone){
   const W = SPW-36, step = W/n, base = SPH-6, h = v => (SPH-14)*Math.min(1, v/yMax), bw = Math.max(1.5, Math.min(10, step*.62));
   let s = `<line class="spbase" x1="0" x2="${W}" y1="${base}" y2="${base}"/>`, lastT = null;
   it.forEach((x,i)=>{ const cx = step*(i+.5), d = spISO(p.start, x.day);
-    if (!x.g){ s += `<text class="spx" x="${cx.toFixed(1)}" y="${base+4}" text-anchor="middle">×<title>Preview: ${esc(`${dow(d)} ${md(d)}: didn't play`)}</title></text>`; return; }
+    if (!x.g){ s += `<text class="spx" x="${cx.toFixed(1)}" y="${base+4}" text-anchor="middle">×<title>${esc(`${dow(d)} ${md(d)}: didn't play`)}</title></text>`; return; }
     const a = x.g[ak], m = x.g[mk]; if (a==null || m==null) return;
     const t = `${dow(d)} ${md(d)}: ${m} of ${a}`;
-    s += `<g><title>Preview: ${esc(t)}</title><rect class="sptry" x="${(cx-bw/2).toFixed(1)}" width="${bw.toFixed(1)}" y="${(base-h(a)).toFixed(1)}" height="${h(a).toFixed(1)}"/><rect x="${(cx-bw/2).toFixed(1)}" width="${bw.toFixed(1)}" y="${(base-h(m)).toFixed(1)}" height="${h(m).toFixed(1)}" fill="${tone}"/></g>`;
+    s += `<g><title>${esc(t)}</title><rect class="sptry" x="${(cx-bw/2).toFixed(1)}" width="${bw.toFixed(1)}" y="${(base-h(a)).toFixed(1)}" height="${h(a).toFixed(1)}"/><rect x="${(cx-bw/2).toFixed(1)}" width="${bw.toFixed(1)}" y="${(base-h(m)).toFixed(1)}" height="${h(m).toFixed(1)}" fill="${tone}"/></g>`;
     lastT = `${m}/${a}`; });
   if (lastT) s += `<text class="splast" x="${W+4}" y="${base}">${lastT}</text>`;
   return spSvg(p, s, n);
