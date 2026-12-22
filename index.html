@@ -1934,6 +1934,7 @@ function normalizeSettings(raw){
     scoring, objective, objectiveLabel: OBJECTIVES[objective].label,
     cats, unsupported, weights, slots, bench, il, size: slots.length + bench,
     teams: num(s.num_teams), maxAdds: num(s.max_weekly_adds), maxSeasonAdds: num(s.max_adds),
+    playoffStart: num(s.playoff_start_week),   /* Yahoo's name; the settings snippet doesn't read it yet (Dec 22) */
     waiver: {type: s.waiver_type||null, time: num(s.waiver_time)},
     currentWeek: num(s.current_week), startDate: s.start_date||null, endDate: s.end_date||null, weeks,
     warnings,
@@ -2577,7 +2578,7 @@ function computeBoard(league, snap, opts){
   }
 
   /* opponents and banked stats */
-  const oppName = {week: mu && mu.opp && teams[mu.opp] ? mu.opp : null, next: nx && nx.opp && teams[nx.opp] ? nx.opp : null, ros:null};
+  const oppName = {week: !opts.noOpp && mu && mu.opp && teams[mu.opp] ? mu.opp : null, next: nx && nx.opp && teams[nx.opp] ? nx.opp : null, ros:null};
   const banked = mu && mu.banked ? mu.banked : null;
   const fpOf = b => b ? BASE.reduce((a,k)=>a+(W[k]||0)*(+b[k]||0),0) : 0;
   const bankMe = {week: oppName.week && banked ? banked.me : null, next:null, ros:null};
@@ -2587,7 +2588,9 @@ function computeBoard(league, snap, opts){
     const oppT = oppName[h];
     const field = oppT ? [oppT] : Object.keys(teams).filter(t=>t!==me);
     const fieldW = field.map(t=>{ const T=teamWeek(teams[t],h,null,t); return {v:M.add(T.v, M.bankVec(bankOpp[h])), fp:T.fp+fpOf(bankOpp[h])}; });
-    const oppVs = fieldW.map(x=>x.v);
+    let oppVs = fieldW.map(x=>x.v);
+    /* opts.avgTeam (backtest experiments, Dec 22): with no real opponent, score against one league-average team */
+    if (opts.avgTeam && !oppT && oppVs.length){ const a = M.zero(); for (const x of oppVs) M.add(a, x, 1/oppVs.length); oppVs = [a]; }
     const score = rows => {
       const T = teamWeek(rows, h, null, me), v = M.add(T.v, M.bankVec(bankMe[h])), fp = T.fp + fpOf(bankMe[h]);
       if (pts) return {score: fp, fp, v, st:T.st};
@@ -2771,8 +2774,79 @@ function computeBoard(league, snap, opts){
       }
     }
     if (MOVES.size > 200) MOVES.clear();
-    MOVES.set(ck, res);
+    MOVES.set(ck, res); MOVEROWS.set(res, {rows, theirs: partner ? teams[partner].filter(x=>!new Set(addKeys).has(x.key)).concat(drops.map(asBN)) : null});
     return res;
+  }
+  const MOVEROWS = new WeakMap();
+
+  /* ---------- any opponent (Dec 22) ----------
+     A roster's average week (the rest-of-season week: players at their expected games, IL players from their return)
+     scored against the opponent you pick, each team's own average week:
+       {team}    one team                 {avg:true}   a league-average team (the other teams' average week, summed and
+       {sched}   your remaining schedule  (each remaining regular-season week against that week's opponent, so a team
+                                          you face twice counts twice)          {field}  every other team once each
+                                          (what rest of season has scored since Dec 15)
+     vs() always returns the odds against every team too (per), so a view can show all opponents at once.
+     Remaining schedule: past opponents (snap.results), this week's and next week's (snap.matchup), any future weeks the
+     pull has (snap.schedule: [{week, opp}]), and after that Yahoo's round robin assumed to repeat in the same order
+     (inferred, marked so). The last regular-season week comes from the settings (playoff_start_week) or opts.lastWeek;
+     without either, the schedule stops at the weeks the pull knows. */
+  const AVGW = new Map();
+  const avgWeek = t => { if (!AVGW.has(t)) AVGW.set(t, teamWeek(teams[t], "ros", null, t).v); return AVGW.get(t); };
+  function schedule(team){
+    team = team || me;
+    const nowW = snap.week && snap.week.n || null, out = [];
+    if (!nowW) return {weeks: out, lastWeek: null, inferred: false, why: "The pull has no week number."};
+    const lastWeek = opts.lastWeek || league.playoffStart && league.playoffStart-1 || null;
+    const known = new Map();
+    for (const [w, W] of Object.entries(snap.results||{})) for (const t of Object.values(W.teams||{})) if (t.team===team && t.opp) known.set(+w, t.opp);
+    if (team===me && mu && mu.opp) known.set(nowW, mu.opp);
+    if (team===me && nx && nx.opp) known.set(nowW+1, nx.opp);
+    for (const x of (snap.schedule||[])) if (x && x.week && (x.team||me)===team && x.opp) known.set(+x.week, x.opp);
+    const others = Object.keys(teams).filter(t=>t!==team), period = others.length;
+    /* the round robin: week k's opponent is week k-period's; a first pass with gaps gets the teams not yet faced */
+    const seq = new Map(known);
+    const first = [...known.entries()].filter(([w])=>w<=period).sort((a,b)=>a[0]-b[0]);
+    const unseen = others.filter(t=>!first.some(([,o])=>o===t));
+    let inferred = false;
+    for (let w=1; w<=period; w++) if (!seq.has(w) && unseen.length){ seq.set(w, unseen.shift()); if (w>nowW) inferred = true; }
+    const end = lastWeek || Math.max(...known.keys(), nowW+1);
+    for (let w=nowW; w<=end; w++){
+      let o = seq.get(w), guess = false;
+      if (!o){ let b = w; while (b>period && !seq.has(b)) b -= period; o = seq.get(b) || null; guess = true; if (o) inferred = true; }
+      out.push({week:w, opp:o, known: known.has(w), inferred: guess || (!known.has(w))});
+    }
+    return {weeks: out, lastWeek, inferred,
+      why: lastWeek ? null : "The league settings don't give the last regular-season week, so the schedule stops at the weeks the pull knows."};
+  }
+  function vs(rows, spec, team){
+    team = team || me; spec = spec || {field:true};
+    const v = teamWeek(rows || teams[team], "ros", null, team).v;
+    const others = Object.keys(teams).filter(t=>t!==team), per = {};
+    for (const t of others){ const p = M.winProbs(v, avgWeek(t)); per[t] = {probs:p, score:M.sumCats(p)}; }
+    const avgTeam = M.zero(); for (const t of others) M.add(avgTeam, avgWeek(t), 1/others.length);
+    const pa = M.winProbs(v, avgTeam), avgR = {probs:pa, score:M.sumCats(pa)};
+    let probs, weights = null, weeks = null;
+    if (spec.team){ if (!per[spec.team]) throw new Error("no team "+spec.team); probs = per[spec.team].probs; }
+    else if (spec.avg) probs = pa;
+    else {
+      weights = {};
+      if (spec.sched){ const S = schedule(team); weeks = S.weeks.filter(w=>w.opp && w.week > (snap.week && snap.week.n || 0)); for (const w of weeks) weights[w.opp] = (weights[w.opp]||0) + 1; }
+      else for (const t of others) weights[t] = 1;
+      const n = Object.values(weights).reduce((a,x)=>a+x,0);
+      probs = {}; for (const c of league.cats){ let a = 0; for (const [t,wt] of Object.entries(weights)) a += wt*per[t].probs[c.key]; probs[c.key] = n ? a/n : 0.5; }
+    }
+    const score = M.sumCats(probs);
+    return {probs, score, per, avg:avgR, weights, weeks, seasonCats: weeks ? score*weeks.length : null, v};
+  }
+  /* a move or trade against the picked opponent: your roster after it, and the other team's if it's a trade */
+  function vsMove(addKeys, dropKeys, spec){
+    const E = evalMove(addKeys, dropKeys), R = MOVEROWS.get(E);
+    const before = vs(mine, spec), after = vs(R.rows, spec);
+    const per = {}; for (const t of Object.keys(after.per)) per[t] = after.per[t].score - before.per[t].score;
+    const out = {move:E, before, after, gain: after.score - before.score, perTeam: per};
+    if (E.partner && R.theirs){ const tb = vs(teams[E.partner], {field:true}, E.partner), ta = vs(R.theirs, {field:true}, E.partner); out.theirGain = ta.score - tb.score; }
+    return out;
   }
   /* another team's players valued like free agents: the best one-for-one swap from your roster */
   const VALS = new Map();
@@ -3160,7 +3234,7 @@ function computeBoard(league, snap, opts){
     return (VSFA[h] = {rep, map:out});
   }
 
-  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
+  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vs, vsMove, schedule, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
     suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, MINE_MIN, collapseIdeas, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
