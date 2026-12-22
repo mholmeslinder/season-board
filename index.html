@@ -448,6 +448,12 @@ table.mt tr.tot td{border-top:1px solid var(--rule-2); font-weight:500}
 .movenote .sub2{font-size:10.5px; color:var(--ink-3)}
 /* strips */
 .cs{display:inline-flex; gap:2px; vertical-align:middle}
+.cw{display:inline-flex; flex-direction:column; align-items:center; width:34px; flex:none}
+.cw .cc{width:34px}
+.cn{font:500 9px/1.3 "IBM Plex Mono",monospace; font-style:normal; color:var(--ink-3); white-space:nowrap; letter-spacing:-.2px}
+.cn.up{color:var(--win)} .cn.dn{color:var(--lose)}
+.cs.head .cc{width:34px}
+#unittabs{margin-left:6px}
 .cc{position:relative; display:inline-block; width:26px; height:24px; background:var(--surface-2); border-radius:2px; flex:none}
 .cc::before{content:""; position:absolute; left:0; right:0; top:50%; height:1px; background:var(--rule-2)}
 .cc b{position:absolute; left:4px; right:4px}
@@ -626,6 +632,9 @@ table.needs tr.picked td.nm{font-weight:600}
         <div class="panel-head"><h2 id="cat-title">This week</h2>
           <div class="tabs" role="group" aria-label="Horizon for the bars" id="bhtabs">
             <button data-bh="week" aria-pressed="true">This wk</button><button data-bh="next" aria-pressed="false">Next wk</button><button data-bh="ros" aria-pressed="false">ROS</button>
+          </div>
+          <div class="tabs" role="group" aria-label="Numbers under the category strips" id="unittabs">
+            <button data-unit="game" aria-pressed="false" title="the numbers under each category: the stat difference per game between the players">Per game</button><button data-unit="week" aria-pressed="true" title="the numbers under each category: the change in your team's weekly total, counting games, chance of playing and lineup spots">Per week</button>
           </div>
         </div>
         <div class="note catnote" id="cat-note"></div>
@@ -3393,6 +3402,7 @@ else root.SB = api;
   Store.prototype.write = function(path, data){
     var self = this, f = this.file(path);
     if (!f) return Promise.resolve();   /* season/index, season/latest: derived from the folders and board.json, nothing to keep */
+    if (root.location && /\/preview\//.test(root.location.pathname || "")) return Promise.resolve();   /* a preview copy of the board only reads */
     if (!this.canWrite) return Promise.reject(E(403, "the saved GitHub token can only read " + conf().repo));
     var text = dumpsLines(data);
     if (f.kind === "source" && this.known[f.path]){   /* the snippet already committed this pull (or a newer one) */
@@ -3481,7 +3491,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const KEY = "seasonboard.v3";
 const D = {snaps:{}, settings:{}, names:{}};
-let S = {idea:{mode:"cat", team:"ALL", fair:false, fa:true}, tab:"week", strat:{}, cur:null, source:"proj", incToday:true, bh:"week", pos:"ALL", hideOut:true, hideW:false, planLabels:true,
+let S = {idea:{mode:"cat", team:"ALL", fair:false, fa:true}, unit:"week", tab:"week", strat:{}, cur:null, source:"proj", incToday:true, bh:"week", pos:"ALL", hideOut:true, hideW:false, planLabels:true,
   sort:{ro:{k:"slot",d:1}, fa:{k:"week",d:-1}, id:{k:"cats",d:-1}}};
 try { const s = JSON.parse(localStorage.getItem(KEY)||"null"); if (s){ Object.assign(S, s.prefs||{}); Object.assign(D, s.data||{}); } } catch(e){}
 for (const sn of Object.values(D.snaps)) if (sn && sn.espn) delete sn.espn;
@@ -3988,12 +3998,45 @@ function faImpact(B){
 
 /* ---------- strips: one small up-or-down bar per category, tinted by its plan label ---------- */
 const STRIP_MAX = 20;   /* points of odds at which a strip bar is full height */
-function cstrip(B, per, labels, tip, hl){
+function cstrip(B, per, labels, tip, hl, nums){
   return `<span class="cs">${B.league.cats.map(c=>{
-    const v = per ? (per[c.key]||0) : 0, l = labels ? labels[c.key] : "", a = Math.abs(v);
+    const v = per ? (per[c.key]||0) : 0, l = labels ? labels[c.key] : "", a = Math.abs(v), n = nums ? nums[c.key] : null;
     const hgt = a<0.5 ? 0 : Math.max(10, Math.min(a, STRIP_MAX)/STRIP_MAX*100)/2;
-    return `<i class="cc${l?" l"+l:""}${hl===c.key?" hl":""}" title="${esc(`${tip?tip+": ":""}${c.label} ${pp(v)} points of odds${l?` (${LBL[l]})`:""}`)}"><b class="${v>=0?"up":"dn"}" style="height:${hgt.toFixed(0)}%"></b></i>`;
+    const box = `<i class="cc${l?" l"+l:""}${hl===c.key?" hl":""}" title="${esc(`${tip?tip+": ":""}${c.label} ${pp(v)} points of odds${n?`; ${n.tip}`:""}${l?` (${LBL[l]})`:""}`)}"><b class="${v>=0?"up":"dn"}" style="height:${hgt.toFixed(0)}%"></b></i>`;
+    return nums ? `<span class="cw">${box}<em class="cn${n&&n.good>0?" up":n&&n.good<0?" dn":""}">${n?esc(n.t):""}</em></span>` : box;
   }).join("")}</span>`;
+}
+/* the numbers under the strips: per game, the stat difference between what comes in and what goes out (makes /
+   attempts per game for a percentage); per week, the change in your team's expected total for the horizon on the
+   bars (the rest of the season reads as an average week), from the same model as the odds. */
+const RATIO_PARTS = {fg_pct:["fgm","fga"], ft_pct:["ftm","fta"], tp_pct:["tpm","tpa"], ast_to:["ast","to"]};
+const BASESTATS = new WeakMap();
+function baseStats(B, h){ let m = BASESTATS.get(B); if (!m){ m = {}; BASESTATS.set(B, m); } return m[h] || (m[h] = B.M.catStats(B.H[h].base.v)); }
+const fmtD = (x, d) => Math.abs(x) < 0.5*Math.pow(10,-d) ? "0" : (x>0?"+":"−") + Math.abs(x).toFixed(d);
+function moveNums(B, h, gets, gives){
+  if (B.pts || (!gets.length && !gives.length)) return null;
+  const out = {};
+  if (S.unit==="game"){
+    const sum = k => gets.reduce((a,g)=>{ const r = rowOf(B,g); return a + (r && r.x ? (r.x.L[k]||0) : 0); },0) - gives.reduce((a,g)=>{ const r = rowOf(B,g); return a + (r && r.x ? (r.x.L[k]||0) : 0); },0);
+    for (const c of B.league.cats){
+      if (c.kind==="ratio"){ const pr = RATIO_PARTS[c.key]; if (!pr){ out[c.key] = null; continue; }
+        const m = sum(pr[0]), a = sum(pr[1]);
+        out[c.key] = {t:`${fmtD(m,1)}/${fmtD(a,1).replace(/^\+/,"")}`, good:0, tip:`${fmtD(m,1)} ${pr[0].toUpperCase()} / ${fmtD(a,1)} ${pr[1].toUpperCase()} a game`}; }
+      else { const d = sum(c.key), g = Math.abs(d)<0.05 ? 0 : Math.sign(d)*(c.dir||1);
+        out[c.key] = {t:fmtD(d,1), good:g, tip:`${fmtD(d,2)} ${c.label} a game`}; }
+    }
+    return out;
+  }
+  const ev = B.evalMove(gets, gives); if (!ev) return null;
+  const after = ev.mine[h].stats, before = baseStats(B, h), wk = h==="ros" ? "an average week" : HLONG[h].toLowerCase();
+  for (const c of B.league.cats){
+    const d = after[c.key][0] - before[c.key][0];
+    if (c.kind==="ratio"){ const pts = d*100, g = Math.abs(pts)<0.05 ? 0 : Math.sign(pts)*(c.dir||1);
+      out[c.key] = {t:fmtD(pts,1), good:g, tip:`team ${c.label} ${fmtD(pts,2)} points in ${wk}`}; }
+    else { const g = Math.abs(d)<0.05 ? 0 : Math.sign(d)*(c.dir||1);
+      out[c.key] = {t:fmtD(d, Math.abs(d)>=10?0:1), good:g, tip:`${fmtD(d,1)} ${c.label} in ${wk}`}; }
+  }
+  return out;
 }
 function cstripHead(B, kind, labels, title){
   const s = S.sort[kind];
@@ -4004,6 +4047,8 @@ function cstripHead(B, kind, labels, title){
 /* ---------- the board: one set of category bars, always on screen ---------- */
 function renderBars(B){
   if (!SB.HORIZONS.includes(S.bh)) S.bh = "week";
+  if (S.unit!=="game") S.unit = "week";
+  document.querySelectorAll("#unittabs [data-unit]").forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.unit===S.unit)));
   const h = S.bh, H = B.H[h], ev = move(B), isR = h==="ros";
   document.querySelectorAll("#bhtabs [data-bh]").forEach(b=>{ const x = b.dataset.bh, d = ev ? ev.mine[x].after-ev.mine[x].before : null;
     b.setAttribute("aria-pressed", String(x===h)); b.innerHTML = `${HL[x]}${d!=null?` <span class="${cls(B,d)}">${sg(B,d)}</span>`:""}`; });
@@ -4143,7 +4188,7 @@ function renderMove(B, ev){
   const showPlan = !B.pts && S.planLabels, ec = x => ev.mine[x].after-ev.mine[x].before;
   const plan = x => B.stratDelta(B.H[x].base.probs, ev.mine[x].probs, labelsFor(B, x)).total;
   const hz = SB.HORIZONS.map(x=>`<button class="hz" data-bh="${x}" aria-pressed="${x===S.bh}" title="show ${HLONG[x].toLowerCase()} on the bars">${HL[x]} <span class="${cls(B,ec(x))}">${sg(B,ec(x))}</span>${showPlan?` <span class="sub2 ${ppc(plan(x))}" title="plan gain">${pp(plan(x))}</span>`:""}</button>`).join("");
-  const h = S.bh, strip = B.pts ? "" : cstrip(B, Object.fromEntries(B.league.cats.map(c=>[c.key, (ev.mine[h].probs[c.key]-B.H[h].base.probs[c.key])*100])), S.planLabels ? labelsFor(B, h) : null, HL[h]);
+  const h = S.bh, strip = B.pts ? "" : cstrip(B, Object.fromEntries(B.league.cats.map(c=>[c.key, (ev.mine[h].probs[c.key]-B.H[h].base.probs[c.key])*100])), S.planLabels ? labelsFor(B, h) : null, HL[h], null, moveNums(B, h, PICK.add.filter(k=>B.allRows.has(k)), PICK.drop.filter(k=>B.mine.some(r=>r.key===k))));
   sum.innerHTML = `<span class="mhead">${head}</span><span class="side"><span class="who">${B.pts?"Points":showPlan?"Exp. cats · plan":"Exp. cats"}</span>${hz}</span>${strip}<a href="#" data-clear="1">clear</a>`;
 }
 
@@ -4337,7 +4382,7 @@ function renderIdeas(B){
   const names = (keys, ns) => keys.map((k,i)=>{ const r = rowOf(B, k); return `<span class="pn" data-pspread="${esc(k)}" role="button" tabindex="0" title="${esc(`${ns[i]}: game-to-game spread`)}">${esc(ns[i])}</span>${r&&r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}`; }).join(" + ");
   const hl = o.mode==="cat" ? o.cat : null, ncol = 6 + (st?1:0);
   $("ideas").innerHTML = `<thead><tr><th class="l">You give</th><th class="l">You get</th>${th("id","value",`<span title="league-wide z, what other managers see: what you give → what you get. Sorts by the gap.">Value (z)</span>`,"hcol")}${th("id","cats",`<span title="change in your expected categories won per average week, rest of season">Exp. cats</span>`,"hcol")}${st?th("id","plan",`<span title="plan gain under your season plan labels, points of odds">Plan</span>`,"hcol"):""}${cstripHead(B, "id", st?st.eff:null, "change in your rest-of-season odds of winning each category; click a category to sort")}${th("id","them",`<span title="the other team's change in expected categories won, rest of season, as the model sees them">Them</span>`,"hcol")}</tr></thead><tbody>${
-    IDEAROWS.map((d,i)=>`<tr data-idea="${i}" class="pick${sameSet(PICK.add,d.gets)&&sameSet(PICK.drop,d.gives)?" picked":""}"><td class="nm">${d.gives.length ? names(d.gives, d.giveNames) : `<span class="muted">nobody (open spot)</span>`}</td><td class="nm">${names(d.gets, d.getNames)}<div class="meta">${esc(d.team)}${d.waiver?" · on waivers":""}${d.gives.length!==d.gets.length||d.gets.length>1?` · ${d.gives.length}-for-${d.gets.length}`:""}${d.fair?"":` · <span class="muted" title="what you get is worth more than about one point of league z over what you give, or they come out behind">uneven</span>`}</div></td><td class="hv"><span class="v">${d.zGive.toFixed(1)} → ${d.zGet.toFixed(1)}</span></td><td class="hv"><span class="v ${cls(B,d.mine)}">${sg(B,d.mine)}</span></td>${st?`<td class="hv"><span class="v ${ppc(d.plan)}">${pp(d.plan)}</span></td>`:""}<td class="l csd">${cstrip(B, d.dc, st?st.eff:null, "rest of season", hl)}</td><td class="hv">${d.theirs==null?`<span class="zero">—</span>`:`<span class="v ${cls(B,d.theirs)}">${sg(B,d.theirs)}</span>`}</td></tr>`).join("")
+    IDEAROWS.map((d,i)=>`<tr data-idea="${i}" class="pick${sameSet(PICK.add,d.gets)&&sameSet(PICK.drop,d.gives)?" picked":""}"><td class="nm">${d.gives.length ? names(d.gives, d.giveNames) : `<span class="muted">nobody (open spot)</span>`}</td><td class="nm">${names(d.gets, d.getNames)}<div class="meta">${esc(d.team)}${d.waiver?" · on waivers":""}${d.gives.length!==d.gets.length||d.gets.length>1?` · ${d.gives.length}-for-${d.gets.length}`:""}${d.fair?"":` · <span class="muted" title="what you get is worth more than about one point of league z over what you give, or they come out behind">uneven</span>`}</div></td><td class="hv"><span class="v">${d.zGive.toFixed(1)} → ${d.zGet.toFixed(1)}</span></td><td class="hv"><span class="v ${cls(B,d.mine)}">${sg(B,d.mine)}</span></td>${st?`<td class="hv"><span class="v ${ppc(d.plan)}">${pp(d.plan)}</span></td>`:""}<td class="l csd">${cstrip(B, d.dc, st?st.eff:null, "rest of season", hl, moveNums(B, "ros", d.gets, d.gives))}</td><td class="hv">${d.theirs==null?`<span class="zero">—</span>`:`<span class="v ${cls(B,d.theirs)}">${sg(B,d.theirs)}</span>`}</td></tr>`).join("")
     || `<tr><td class="l" colspan="${ncol}">${o.mode!=="cat" && !(o.give||o.get) ? "Pick a player above." : "Nothing matches these filters."}</td></tr>`}</tbody>`;
 }
 
@@ -4441,7 +4486,7 @@ function renderFAList(B, list0, src){
     list.slice(0,80).map(r=>{ const sw = s.k==="plan" && r.fp ? r.fp : r.fx;
       const attrs = sw ? `data-fapick="${esc(r.key)}" data-fadrop="${esc(sw.dropKey||"")}" data-fah="${h}"` : `data-pick="add:${esc(r.key)}"`;
       const vd = pin || (sw && sw.dropKey) || "", vdr = vd ? rowOf(B, vd) : null;
-      return `<tr ${attrs} class="pick${PICK.add.includes(r.key)?" picked":""}">${nameCell(r, {drop:vd, dropName:vdr?vdr.name:""})}${daysCell(B,r,true)}${SB.HORIZONS.map(x=>hv(B,r,x,"fa")).join("")}${PL?planCell(r):""}<td class="l csd">${r.fx ? cstrip(B, Object.fromEntries(cats.map(c=>[c.key, r.fx.per[c.key].raw])), lab, `${HL[h]}${r.fx.drop?`, for ${r.fx.drop}`:""}`, ck) : ""}</td>${G?gl(r):""}</tr>`; }).join("")
+      return `<tr ${attrs} class="pick${PICK.add.includes(r.key)?" picked":""}">${nameCell(r, {drop:vd, dropName:vdr?vdr.name:""})}${daysCell(B,r,true)}${SB.HORIZONS.map(x=>hv(B,r,x,"fa")).join("")}${PL?planCell(r):""}<td class="l csd">${r.fx ? cstrip(B, Object.fromEntries(cats.map(c=>[c.key, r.fx.per[c.key].raw])), lab, `${HL[h]}${r.fx.drop?`, for ${r.fx.drop}`:""}`, ck, moveNums(B, h, [r.key], pin ? [pin] : r.fx.dropKey ? [r.fx.dropKey] : [])) : ""}</td>${G?gl(r):""}</tr>`; }).join("")
     || `<tr><td class="l" colspan="${6+(PL?1:0)+(G?1:0)}">No free agent fits these filters.</td></tr>`}</tbody>`;
 }
 
@@ -4456,6 +4501,7 @@ document.addEventListener("click", e=>{
   if (pb){ S.pos = pb.dataset.pos; save(); render(); return; }
   if (e.target.closest("[data-clear]")){ e.preventDefault(); PICK = {add:[], drop:[]}; render(); mirrorSoon(); return; }
   const bh = e.target.closest("[data-bh]"); if (bh){ S.bh = bh.dataset.bh; save(); render(); mirrorSoon(); return; }
+  const un = e.target.closest("[data-unit]"); if (un){ S.unit = un.dataset.unit==="game" ? "game" : "week"; save(); render(); mirrorSoon(); return; }
   const wb = e.target.closest("[data-wstrat]"); if (wb){ setWStrat(wb.dataset.wstrat, S.bh); return; }
   const wr = e.target.closest("[data-wreset]"); if (wr){ e.preventDefault(); resetWStrat(wr.dataset.wreset); return; }
   const sb = e.target.closest("[data-strat]"); if (sb){ setStrat(sb.dataset.strat); return; }
