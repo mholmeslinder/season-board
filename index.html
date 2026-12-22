@@ -470,6 +470,10 @@ table.mt tr.tot td{border-top:1px solid var(--rule-2); font-weight:500}
 .cs.head .cc::before{display:none}
 .cs.head .cc.on{color:var(--ink); box-shadow:inset 0 -2px 0 var(--ink-2)}
 td.csd{padding-top:3px; padding-bottom:3px}
+#fa tr.altmove td{padding-top:0}
+#fa tr.altmove .cs, #fa tr.altmove .hv .v{opacity:.55}
+#fa tr.altmove .dropn{color:var(--ink-3)}
+#fa td.dropc{font-size:12px; white-space:nowrap; color:var(--ink-2)}
 th.csh{cursor:default}
 /* trade ideas */
 .ipick{margin:8px 0 2px; align-items:center}
@@ -2613,12 +2617,13 @@ function computeBoard(league, snap, opts){
   function faSwap(r, pin){
     const pd = pinRow(pin);
     const c = pd ? Object.assign({}, r, {pinned:pd.key}) : r;
-    c.val = {}; c.drop = {}; c.ifBack = r.out ? {} : null; c.swaps = undefined;
+    c.val = {}; c.drop = {}; c.ifBack = r.out ? {} : null; c.swaps = undefined; c.by = {};   /* by[h][drop key or ""] = {v, probs}: every swap, so one move can be read in all three horizons */
     for (const h of HORIZONS){
       const B = H[h].base.score, add = Object.assign({}, r, {slot:"BN"});
       const keep = h!=="ros" && !pts;   /* week and next: keep each swap's odds for the weekly plan */
       if (keep) (c.swaps = c.swaps || {})[h] = [];
-      if (!pd && openSpots>0){ const E = H[h].score([...mine, add]); c.val[h] = E.score - B; c.drop[h] = null;
+      c.by[h] = {};
+      if (!pd && openSpots>0){ const E = H[h].score([...mine, add]); c.val[h] = E.score - B; c.drop[h] = null; c.by[h][""] = {v:E.score - B, probs:E.probs};
         if (keep) c.swaps[h].push({dKey:null, dName:null, probs:E.probs});
         if (c.ifBack) c.ifBack[h] = H[h].scoreForce([...mine, add], {[r.key]:1}) - B; continue; }
       let best = null, bestF = null;
@@ -2626,6 +2631,7 @@ function computeBoard(league, snap, opts){
         const rows = mine.filter(x=>x.key!==d.key).concat([add]);
         const E = H[h].score(rows), s = E.score;
         if (keep) c.swaps[h].push({dKey:d.key, dName:d.name, probs:E.probs});
+        c.by[h][d.key] = {v:s - B, probs:E.probs};
         if (!best || s>best.s) best = {s, d};
         if (c.ifBack && h!=="ros"){ const sf = H[h].scoreForce(rows, {[r.key]:1}); if (bestF==null || sf>bestF) bestF = sf; }
       }
@@ -3113,7 +3119,23 @@ function computeBoard(league, snap, opts){
     return out;
   }
 
-  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
+  /* roster against a replacement: what each of your players gives you over the best free agent (the healthy one
+     with the highest rest-of-season pickup value), per category, in odds points, for a horizon. A player in an IL
+     slot can't be replaced by a free agent (IL slots are extra), so he's measured against not having him. */
+  const VSFA = {};
+  function bestFA(){ return fa.filter(r=>r.x && !r.out && r.val && r.val.ros!=null).sort((a,b)=>b.val.ros-a.val.ros)[0] || null; }
+  function vsBestFA(h){
+    if (pts) return null;
+    if (VSFA[h]) return VSFA[h];
+    const rep = bestFA(), base = H[h].base, out = new Map();
+    for (const r of mine) if (r.x){
+      const il = onIL(r), rows = mine.filter(x=>x.key!==r.key).concat(il || !rep ? [] : [asBN(rep)]), E = H[h].score(rows);
+      out.set(r.key, {total: base.score - E.score, il, per: Object.fromEntries(league.cats.map(c=>[c.key, (base.probs[c.key] - E.probs[c.key])*100]))});
+    }
+    return (VSFA[h] = {rep, map:out});
+  }
+
+  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
     suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, MINE_MIN, collapseIdeas, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
@@ -4469,17 +4491,25 @@ function nameCell(r, vs){
 const SLOT_RANK = (B, s) => { const i = B.league.slots.indexOf(s); return i>=0 ? i : /^BN$/i.test(s) ? 50 : 60; };
 function sorter(B, kind){
   const {k, d} = S.sort[kind];
-  const g = r => k==="name" ? r.name : k==="slot" ? SLOT_RANK(B, r.slot) : r.val[k] ?? -1e9;
+  const V = kind==="ro" && (k==="vsfa" || k.startsWith("c:")) && !B.pts ? B.vsBestFA(SB.HORIZONS.includes(S.bh)?S.bh:"week") : null;
+  const vs = r => { const m = V && V.map.get(r.key); return !m ? -1e9 : k==="vsfa" ? m.total : m.per[k.slice(2)]; };
+  const g = r => k==="name" ? r.name : k==="slot" ? SLOT_RANK(B, r.slot) : V ? vs(r) : r.val[k] ?? -1e9;
   return (a,b) => { const x=g(a), y=g(b); return (x>y?1:x<y?-1:0)*d; };
 }
 const th = (kind, k, label, c) => { const on = S.sort[kind].k===k; return `<th class="${c||""}${on?" on":""}" data-sort="${kind}:${k}">${label}${on?(S.sort[kind].d>0?" ↑":" ↓"):""}</th>`; };
 const glCell = (B, r) => { const f = B.gamesOf(r); return `<td class="hv">${f ? glInput(r, f)+`<span class="sub2">${f.lo}–${f.hi}${f.src==="you"?" · yours":""}</span>` : ""}</td>`; };
 const GL_TH = `<th class="hcol" title="games left this season: the board's number (Yahoo's projection), or yours. Type a number to set it for any player; clear it to go back.">Games left</th>`;
 function renderRoster(B){
-  const rows = B.mine.slice().sort(sorter(B,"ro")), gl = S.tab==="players";
-  $("roster-note").textContent = `${B.mine.length} players · ${B.pts?"projected points":"expected cats"} he adds`;
-  $("roster").innerHTML = `<thead><tr>${th("ro","slot","Slot","l")}${th("ro","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(h=>th("ro",h,HL[h],"hcol")).join("")}${gl?GL_TH:""}</tr></thead><tbody>${
-    rows.map(r=>`<tr data-pick="drop:${esc(r.key)}" class="pick${B.onIL(r)?" il":""}${PICK.drop.includes(r.key)?" picked":""}"><td class="slotc">${esc(r.slot||"")}</td>${nameCell(r)}${daysCell(B,r)}${SB.HORIZONS.map(h=>hv(B,r,h,"ro")).join("")}${gl?glCell(B,r):""}</tr>`).join("")}</tbody>`;
+  const h = SB.HORIZONS.includes(S.bh) ? S.bh : "week";
+  const V = B.pts ? null : B.vsBestFA(h), rep = V && V.rep, lab = S.planLabels && V ? labelsFor(B, h) : null;
+  if (S.sort.ro.k.startsWith("c:") && !(V && catOf(B, S.sort.ro.k.slice(2)))) S.sort.ro = {k:"slot", d:1};
+  const rows = B.mine.slice().sort(sorter(B,"ro")), gl = S.tab==="players", ck = S.sort.ro.k.startsWith("c:") ? S.sort.ro.k.slice(2) : null;
+  $("roster-note").textContent = `${B.mine.length} players · ${B.pts?"projected points":"expected cats"} he adds` + (rep ? ` · the strip and Over FA: what he gives you over ${rep.name}, the best free-agent pickup (rest of season), in ${HLONG[h].toLowerCase()} odds; IL players against not having him` : "");
+  const vsCells = r => { if (!V) return ""; const m = V.map.get(r.key);
+    if (!m) return `<td class="hv"></td><td class="l csd"></td>`;
+    return `<td class="hv" title="${esc(m.il ? `${HLONG[h]}: with him minus without him (an IL spot can't hold a free agent)` : `${HLONG[h]}: with him minus with ${rep.name} in his place`)}"><span class="v ${cls(B,m.total)}">${fv(B,m.total)}</span>${m.il?`<span class="sub2">IL</span>`:""}</td><td class="l csd">${cstrip(B, m.per, lab, m.il ? `${HL[h]}: ${r.name} against not having him` : `${HL[h]}: ${r.name} over ${rep.name}`, ck)}</td>`; };
+  $("roster").innerHTML = `<thead><tr>${th("ro","slot","Slot","l")}${th("ro","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(x=>th("ro",x,HL[x],"hcol")).join("")}${V?th("ro","vsfa",`<span title="${esc(rep?`what he gives you over ${rep.name}, the best free-agent pickup, ${HLONG[h].toLowerCase()}: change in expected categories won`:"")}">Over FA</span>`,"hcol")+cstripHead(B, "ro", lab, rep ? `each category: points of ${HLONG[h].toLowerCase()} odds he gives you over ${rep.name}; click a category to sort` : ""):""}${gl?GL_TH:""}</tr></thead><tbody>${
+    rows.map(r=>`<tr data-pick="drop:${esc(r.key)}" class="pick${B.onIL(r)?" il":""}${PICK.drop.includes(r.key)?" picked":""}"><td class="slotc">${esc(r.slot||"")}</td>${nameCell(r)}${daysCell(B,r)}${SB.HORIZONS.map(x=>hv(B,r,x,"ro")).join("")}${vsCells(r)}${gl?glCell(B,r):""}</tr>`).join("")}</tbody>`;
 }
 function poolOf(B){
   const want = S.poolBy && S.poolBy[S.cur];
@@ -4520,17 +4550,29 @@ function renderFAList(B, list0, src){
   for (const r of list0){ r.fx = I.get(r.key) || null; r.fp = PL ? (PL.get(r.key) || null) : null; }
   const g = r => s.k==="name" ? r.name : s.k==="plan" ? (r.fp ? r.fp.plan : -1e9) : ck ? (r.fx ? r.fx.per[ck].raw : -1e9) : (r.val[s.k] ?? -1e9);
   const list = list0.slice().sort((a,b)=>{ const x=g(a), y=g(b); return (x>y?1:x<y?-1:0)*s.d; });
-  $("fa-note").textContent = `${list.length} shown of ${src.length} · ` + (pin ? `each add drops ${B.pinRow(pin).name} (your pick; change it next to the search box)` : B.openSpots ? `${B.openSpots} open spot${B.openSpots>1?"s":""}: plain adds` : "roster full: each add drops the player whose loss costs least")
-    + ` · This wk, Next wk, ROS: change in expected categories won · the strip: each category's change in ${HLONG[h].toLowerCase()} odds (switch it above the bars) · click a row to load it onto the bars`;
+  $("fa-note").textContent = `${list.length} shown of ${src.length} · ` + (pin ? `each add drops ${B.pinRow(pin).name} (your pick; change it next to the search box)` : B.openSpots ? `${B.openSpots} open spot${B.openSpots>1?"s":""}: plain adds` : `roster full: each row is one move (add him, drop that player); his best drop for ${HLONG[h].toLowerCase()} on top, the next best under it`)
+    + ` · This wk, Next wk, ROS: change in expected categories won for that move · the strip: each category's change in ${HLONG[h].toLowerCase()} odds (switch it above the bars) · click a row to load it onto the bars`;
   const planCell = r => !r.fp ? `<td class="hv"><span class="zero">—</span></td>`
     : `<td class="hv" title="${esc(`${HLONG[h]} plan gain: ${r.fp.drop ? `add ${r.name}, drop ${r.fp.drop}` : "plain add into an open spot"}`)}"><span class="v ${ppc(r.fp.plan)}">${pp(r.fp.plan)}</span>${r.fp.drop&&!pin?`<span class="sub2">for ${esc(last(r.fp.drop))}</span>`:""}</td>`;
   const gl = r => { const f = G && G.get(r.key); return `<td class="hv">${f ? glInput(r, f.games)+`<span class="sub2">${f.games?`${f.games.lo}–${f.games.hi}${f.games.src==="you"?" · yours":""}`:""}</span>` : ""}</td>`; };
-  $("fa").innerHTML = `<thead><tr>${th("fa","name","Player","l")}<th class="l" title="this week's games, one square per day: filled at home, outlined away, dotted if questionable; hover for the opponent">Games</th>${SB.HORIZONS.map(x=>th("fa",x,`<span title="change in expected categories won ${x==="ros"?"per average week, rest of season":x==="next"?"next week":"this week"}, with his best swap; sorting also switches the bars">${HL[x]}</span>`,"hcol")).join("")}${PL?th("fa","plan",`<span title="plan gain, points of ${HLONG[h].toLowerCase()} odds under that plan">Plan</span>`,"hcol"):""}${cstripHead(B, "fa", lab, `each category's change in your ${HLONG[h].toLowerCase()} odds with his best swap; click a category to sort`, true)}${G?`<th class="hcol" title="games left: the board's number (type yours), with the bad-case to good-case range">Games left</th>`:""}</tr></thead><tbody>${
+  $("fa").innerHTML = `<thead><tr>${th("fa","name","Player","l")}<th class="l" title="who you'd drop for him: his best drop for the horizon on the bars on top, the next best under it">Drop</th><th class="l" title="this week's games, one square per day: filled at home, outlined away, dotted if questionable; hover for the opponent">Games</th>${SB.HORIZONS.map(x=>th("fa",x,`<span title="change in expected categories won ${x==="ros"?"per average week, rest of season":x==="next"?"next week":"this week"}, for the move on that row (add him, drop that player); sorting also switches the bars">${HL[x]}</span>`,"hcol")).join("")}${PL?th("fa","plan",`<span title="plan gain, points of ${HLONG[h].toLowerCase()} odds under that plan">Plan</span>`,"hcol"):""}${cstripHead(B, "fa", lab, `each category's change in your ${HLONG[h].toLowerCase()} odds with his best swap; click a category to sort`, true)}${G?`<th class="hcol" title="games left: the board's number (type yours), with the bad-case to good-case range">Games left</th>`:""}</tr></thead><tbody>${
     list.slice(0,80).map(r=>{ const sw = s.k==="plan" && r.fp ? r.fp : r.fx;
-      const attrs = sw ? `data-fapick="${esc(r.key)}" data-fadrop="${esc(sw.dropKey||"")}" data-fah="${h}"` : `data-pick="add:${esc(r.key)}"`;
-      const vd = pin || (sw && sw.dropKey) || "", vdr = vd ? rowOf(B, vd) : null;
-      return `<tr ${attrs} class="pick${PICK.add.includes(r.key)?" picked":""}">${nameCell(r, {drop:vd, dropName:vdr?vdr.name:""})}${daysCell(B,r,true)}${SB.HORIZONS.map(x=>hv(B,r,x,"fa")).join("")}${PL?planCell(r):""}<td class="l csd">${r.fx ? cstrip(B, Object.fromEntries(cats.map(c=>[c.key, r.fx.per[c.key].raw])), lab, `${HL[h]}${r.fx.drop?`, for ${r.fx.drop}`:""}`, ck, moveNums(B, h, [r.key], pin ? [pin] : r.fx.dropKey ? [r.fx.dropKey] : [])) : ""}</td>${G?gl(r):""}</tr>`; }).join("")
-    || `<tr><td class="l" colspan="${6+(PL?1:0)+(G?1:0)}">No free agent fits these filters.</td></tr>`}</tbody>`;
+      /* one row per real move: add him, drop that player. Every number on the row (three horizons and the strip) is
+         that same move. The next-best drop for this horizon tucks under it, dimmer, as its own move. */
+      const dk = pin || (sw && sw.dropKey) || "", by = r.by || {};
+      const alts = !pin && by[h] ? Object.entries(by[h]).filter(([k])=>k && k!==dk).sort((x,y)=>y[1].v-x[1].v) : [];
+      const alt = alts.length ? alts[0][0] : null;
+      const one = (d, sub) => {
+        const dr = d ? rowOf(B, d) : null, base = B.H[h].base.probs, m = by[h] && by[h][d];
+        const per = m && m.probs ? Object.fromEntries(cats.map(c=>[c.key, (m.probs[c.key]-base[c.key])*100])) : (!sub && r.fx ? Object.fromEntries(cats.map(c=>[c.key, r.fx.per[c.key].raw])) : null);
+        const attrs = r.fx || m ? `data-fapick="${esc(r.key)}" data-fadrop="${esc(d||"")}" data-fah="${h}"` : `data-pick="add:${esc(r.key)}"`;
+        const vals = SB.HORIZONS.map(x=>{ const v = by[x] && by[x][d] ? by[x][d].v : r.val[x];
+          return `<td class="hv" title="${esc(`${HLONG[x]}: add ${r.name}${dr?`, drop ${dr.name}`:" into an open spot"}`)}"><span class="v ${cls(B,v)}">${fv(B,v)}</span></td>`; }).join("");
+        const dropTd = `<td class="l dropc">${dr ? `${sub?`<span class="muted">or </span>`:""}<span class="dropn">${esc(dr.name)}</span>` : `<span class="muted">open spot</span>`}</td>`;
+        return `<tr ${attrs} class="pick${sub?" altmove":""}${PICK.add.includes(r.key)&&(PICK.drop[0]||"")===(d||"")?" picked":""}">${sub ? `<td class="nm"></td>` : nameCell(r, {drop:d, dropName:dr?dr.name:""})}${dropTd}${sub ? `<td></td>` : daysCell(B,r,true)}${vals}${PL?(sub?`<td></td>`:planCell(r)):""}<td class="l csd">${per ? cstrip(B, per, lab, `${HL[h]}: add ${r.name}${dr?`, drop ${dr.name}`:""}`, ck, moveNums(B, h, [r.key], d ? [d] : [])) : ""}</td>${G?(sub?`<td></td>`:gl(r)):""}</tr>`;
+      };
+      return one(dk, false) + (alt ? one(alt, true) : ""); }).join("")
+    || `<tr><td class="l" colspan="${7+(PL?1:0)+(G?1:0)}">No free agent fits these filters.</td></tr>`}</tbody>`;
 }
 
 document.addEventListener("click", e=>{
