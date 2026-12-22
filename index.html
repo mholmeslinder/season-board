@@ -4144,9 +4144,8 @@ function renderBars(B){
   const lab = S.planLabels ? (isR ? strategy(B) : weekStrat(B, h)) : null;
   const sug = isR ? (B.suggestStrategy()||{}) : null, bd = isR ? B.bands() : null;
   const pc = x => Math.round(x*100);
-  const planD = wi && lab ? B.stratDelta(P, wi.probs, lab.eff).total : null;
   $("cat-note").innerHTML = wi
-    ? `expected cats ${H.base.score.toFixed(2)} → <b>${wi.score.toFixed(2)}</b> <span class="${cls(B,wi.score-H.base.score)}">${sg(B,wi.score-H.base.score)}</span>${planD!=null?` · plan <span class="${ppc(planD)}">${pp(planD)}</span>`:""} · <a href="#" data-clear="1">clear</a>`
+    ? `expected cats ${H.base.score.toFixed(2)} → <b>${wi.score.toFixed(2)}</b> <span class="${cls(B,wi.score-H.base.score)}">${sg(B,wi.score-H.base.score)}</span> · <a href="#" data-clear="1">clear</a>`
     : `expected cats <b>${H.base.score.toFixed(2)}</b> of ${B.league.cats.length} · ${h==="week"&&H.opp ? "banked + rest of week" : isR ? "an average week" : "projected"}`;
   $("bars").innerHTML = B.league.cats.map(c=>{
     const v = P[c.key], a = wi ? wi.probs[c.key] : null, d = wi ? (a-v)*100 : 0;
@@ -4263,11 +4262,10 @@ function renderMove(B, ev){
   if (!ev){ sum.innerHTML = `<span class="muted">No move loaded. Click a trade idea, a free agent or one of your players to see it on the bars.</span>`; return; }
   const names = a => a.map(x=>esc(x.name)).join(", "), trade = ev.adds.some(a=>a.from);
   const head = [ev.adds.length ? `<b>Get</b> ${names(ev.adds)}${ev.partner?` from ${esc(ev.partner)}`:""}` : "", ev.adds.length && !trade && ev.drops.length<=1 ? dropPicker(B, ev) : ev.drops.length ? `<b>${trade?"Give":"Drop"}</b> ${names(ev.drops)}` : ""].filter(Boolean).join(" · ");
-  const showPlan = !B.pts && S.planLabels, ec = x => ev.mine[x].after-ev.mine[x].before;
-  const plan = x => B.stratDelta(B.H[x].base.probs, ev.mine[x].probs, labelsFor(B, x)).total;
-  const hz = SB.HORIZONS.map(x=>`<button class="hz" data-bh="${x}" aria-pressed="${x===S.bh}" title="show ${HLONG[x].toLowerCase()} on the bars">${HL[x]} <span class="${cls(B,ec(x))}">${sg(B,ec(x))}</span>${showPlan?` <span class="sub2 ${ppc(plan(x))}" title="plan gain">${pp(plan(x))}</span>`:""}</button>`).join("");
+  const ec = x => ev.mine[x].after-ev.mine[x].before;   /* Dec 22: no plan number (his words: an "opaque metric"); the labels mark the strip instead */
+  const hz = SB.HORIZONS.map(x=>`<button class="hz" data-bh="${x}" aria-pressed="${x===S.bh}" title="show ${HLONG[x].toLowerCase()} on the bars">${HL[x]} <span class="${cls(B,ec(x))}">${sg(B,ec(x))}</span></button>`).join("");
   const h = S.bh, strip = B.pts ? "" : cstrip(B, Object.fromEntries(B.league.cats.map(c=>[c.key, (ev.mine[h].probs[c.key]-B.H[h].base.probs[c.key])*100])), S.planLabels ? labelsFor(B, h) : null, HL[h], null, moveNums(B, h, PICK.add.filter(k=>B.allRows.has(k)), PICK.drop.filter(k=>B.mine.some(r=>r.key===k))) || undefined);
-  sum.innerHTML = `<span class="mhead">${head}</span><span class="side"><span class="who">${B.pts?"Points":showPlan?"Exp. cats · plan":"Exp. cats"}</span>${hz}</span>${strip}<a href="#" data-clear="1">clear</a>`;
+  sum.innerHTML = `<span class="mhead">${head}</span><span class="side"><span class="who">${B.pts?"Points":"Exp. cats"}</span>${hz}</span>${strip}<a href="#" data-clear="1">clear</a>`;
 }
 
 /* pick who a free-agent pickup replaces: every player who can be dropped, with the board's best swap per horizon marked */
@@ -4434,7 +4432,7 @@ function ideaRows(B){
     d.plan = st ? B.stratDelta(base, d.probs, st.eff).total : null; d.fair = d.kind==="fa" || B.isFair(d); }
   if (o.mode==="cat") rows = rows.filter(d=>d.dc[o.cat] >= 1);
   rows = B.collapseIdeas(rows);
-  const s = S.sort.id; if (s.k==="plan" && !st) s.k = "cats";
+  const s = S.sort.id; if (s.k==="plan") s.k = "cats";
   const ck = s.k.startsWith("c:") && catOf(B, s.k.slice(2)) ? s.k.slice(2) : null;
   const key = {cats:d=>d.mine, value:d=>d.zGet-d.zGive, them:d=>d.theirs ?? -1e9, plan:d=>d.plan ?? -1e9}[s.k] || (ck ? d=>d.dc[ck] : d=>d.mine);
   rows.sort((a,b)=>(key(a)-key(b))*s.d || b.mine-a.mine);
@@ -4459,9 +4457,9 @@ function renderIdeas(B){
   $("idea-note").innerHTML = `${what} · rest of season · the strip shows each category's change in your odds · click a row to load it onto the bars, then adjust it in the builder below`;
   IDEAROWS = rows.slice(0, 60);
   const names = (keys, ns) => keys.map((k,i)=>{ const r = rowOf(B, k); return `<span class="pn" data-pspread="${esc(k)}" role="button" tabindex="0" title="${esc(`${ns[i]}: game-to-game spread`)}">${esc(ns[i])}</span>${r&&r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}`; }).join(" + ");
-  const hl = o.mode==="cat" ? o.cat : null, ncol = 6 + (st?1:0);
-  $("ideas").innerHTML = `<thead><tr><th class="l">You give</th><th class="l">You get</th>${th("id","value",`<span title="league-wide z, what other managers see: what you give → what you get. Sorts by the gap.">Value (z)</span>`,"hcol")}${th("id","cats",`<span title="change in your expected categories won per average week, rest of season">Exp. cats</span>`,"hcol")}${st?th("id","plan",`<span title="plan gain under your season plan labels, points of odds">Plan</span>`,"hcol"):""}${cstripHead(B, "id", st?st.eff:null, "change in your rest-of-season odds of winning each category; click a category to sort", true)}${th("id","them",`<span title="the other team's change in expected categories won, rest of season, as the model sees them">Them</span>`,"hcol")}</tr></thead><tbody>${
-    IDEAROWS.map((d,i)=>`<tr data-idea="${i}" class="pick${sameSet(PICK.add,d.gets)&&sameSet(PICK.drop,d.gives)?" picked":""}"><td class="nm">${d.gives.length ? names(d.gives, d.giveNames) : `<span class="muted">nobody (open spot)</span>`}</td><td class="nm">${names(d.gets, d.getNames)}<div class="meta">${esc(d.team)}${d.waiver?" · on waivers":""}${d.alts?` · <span title="${d.alts} more trade${d.alts>1?"s":""} with this team built on the same two players, with different throw-ins; this is the one that helps you most">+${d.alts} similar</span>`:""}${d.gives.length!==d.gets.length||d.gets.length>1?` · ${d.gives.length}-for-${d.gets.length}`:""}${d.fair?"":` · <span class="muted" title="what you get is worth more than about one point of league z over what you give, or they come out behind">uneven</span>`}</div></td><td class="hv"><span class="v">${d.zGive.toFixed(1)} → ${d.zGet.toFixed(1)}</span></td><td class="hv"><span class="v ${cls(B,d.mine)}">${sg(B,d.mine)}</span></td>${st?`<td class="hv"><span class="v ${ppc(d.plan)}">${pp(d.plan)}</span></td>`:""}<td class="l csd">${cstrip(B, d.dc, st?st.eff:null, "rest of season", hl, moveNums(B, "ros", d.gets, d.gives))}</td><td class="hv">${d.theirs==null?`<span class="zero">—</span>`:`<span class="v ${cls(B,d.theirs)}">${sg(B,d.theirs)}</span>`}</td></tr>`).join("")
+  const hl = o.mode==="cat" ? o.cat : null, ncol = 6;
+  $("ideas").innerHTML = `<thead><tr><th class="l">You give</th><th class="l">You get</th>${th("id","value",`<span title="league-wide z, what other managers see: what you give → what you get. Sorts by the gap.">Value (z)</span>`,"hcol")}${th("id","cats",`<span title="change in your expected categories won per average week, rest of season">Exp. cats</span>`,"hcol")}${cstripHead(B, "id", st?st.eff:null, "change in your rest-of-season odds of winning each category; click a category to sort", true)}${th("id","them",`<span title="the other team's change in expected categories won, rest of season, as the model sees them">Them</span>`,"hcol")}</tr></thead><tbody>${
+    IDEAROWS.map((d,i)=>`<tr data-idea="${i}" class="pick${sameSet(PICK.add,d.gets)&&sameSet(PICK.drop,d.gives)?" picked":""}"><td class="nm">${d.gives.length ? names(d.gives, d.giveNames) : `<span class="muted">nobody (open spot)</span>`}</td><td class="nm">${names(d.gets, d.getNames)}<div class="meta">${esc(d.team)}${d.waiver?" · on waivers":""}${d.alts?` · <span title="${d.alts} more trade${d.alts>1?"s":""} with this team built on the same two players, with different throw-ins; this is the one that helps you most">+${d.alts} similar</span>`:""}${d.gives.length!==d.gets.length||d.gets.length>1?` · ${d.gives.length}-for-${d.gets.length}`:""}${d.fair?"":` · <span class="muted" title="what you get is worth more than about one point of league z over what you give, or they come out behind">uneven</span>`}</div></td><td class="hv"><span class="v">${d.zGive.toFixed(1)} → ${d.zGet.toFixed(1)}</span></td><td class="hv"><span class="v ${cls(B,d.mine)}">${sg(B,d.mine)}</span></td><td class="l csd">${cstrip(B, d.dc, st?st.eff:null, "rest of season", hl, moveNums(B, "ros", d.gets, d.gives))}</td><td class="hv">${d.theirs==null?`<span class="zero">—</span>`:`<span class="v ${cls(B,d.theirs)}">${sg(B,d.theirs)}</span>`}</td></tr>`).join("")
     || `<tr><td class="l" colspan="${ncol}">${o.mode!=="cat" && !(o.give||o.get) ? "Pick a player above." : "Nothing matches these filters."}</td></tr>`}</tbody>`;
 }
 
@@ -4555,7 +4553,7 @@ function renderFA(B){
    each category's change in odds for the horizon on the bars. A click loads that horizon's swap onto the bars. */
 function renderFAList(B, list0, src){
   const pin = pinOf(B), h = S.bh, cats = B.league.cats, I = h==="ros" ? B.faPlan(ALLT(B), pin) : B.weekFA(ALLT(B), h, pin);
-  const lab = S.planLabels ? labelsFor(B, h) : null, PL = lab ? (h==="ros" ? B.faPlan(lab, pin) : B.weekFA(lab, h, pin)) : null;
+  const lab = S.planLabels ? labelsFor(B, h) : null, PL = null;   /* Dec 22: no Plan column; the labels mark the strip */
   const G = S.tab==="players" ? B.faPlan(ALLT(B), pin) : null;
   let s = S.sort.fa;
   const okKey = k => /^(name|week|next|ros)$/.test(k) || (k==="plan" && PL) || (k.startsWith("c:") && catOf(B, k.slice(2)));
