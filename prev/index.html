@@ -611,10 +611,6 @@ table.needs tr.picked td.nm{font-weight:600}
 .strip .frame{margin-left:auto; font-size:12px; color:var(--ink-3)}
 #boardwrap:not([data-tab="week"]){grid-template-columns:minmax(0,1fr)}
 #boardwrap:not([data-tab="week"]) .boardcol{display:none}
-/* Dec 23: the roster spans the whole width under the bars and the table of teams, so nothing scrolls sideways */
-#rosterpanel{grid-column:1 / -1; min-width:0}
-#roster td.nm{min-width:220px; max-width:300px}
-.tblwrap{max-width:100%}
 .pline{font:400 10.5px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); white-space:normal}
 table.mx td.mc{padding:2px 1px}
 table.mx td.mc i{display:block; width:34px; height:20px; line-height:20px; border-radius:3px; text-align:center; font:600 10.5px/20px "IBM Plex Mono",monospace; font-style:normal; color:#fff}
@@ -629,7 +625,6 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
 .rng2{display:block; font:400 10.5px/1.3 "IBM Plex Mono",monospace; color:var(--ink-3)}
 .bline{margin-top:10px}
 .bsum{margin-top:8px; font-weight:600}
-.sub2.cutn{color:var(--lose)} .sub2.backn{color:var(--win)}
 .both{display:inline-block; border:1px solid var(--lose); color:var(--lose); border-radius:6px; padding:2px 8px; font-size:11.5px}
 </style></head><body>
 <div class="wrap">
@@ -690,6 +685,10 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
         <div class="panel-head"><h2>You against everyone · an average week</h2><span class="note" id="vs-note"></span></div>
         <div class="tblwrap"><table class="st mx" id="vsall"></table></div>
       </section>
+      <section class="panel" data-pane="week">
+        <div class="panel-head"><h2>My roster</h2><span class="note" id="roster-note"></span></div>
+        <div class="tblwrap"><table class="st" id="roster"></table></div>
+      </section>
       <section class="panel" data-pane="trades" id="ideapanel">
         <div class="panel-head"><h2>Trade ideas</h2>
           <div class="tabs" role="group" aria-label="Start from">
@@ -736,10 +735,6 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
         <div class="tblwrap"><table class="st" id="fa"></table></div>
       </section>
     </div>
-  <section class="panel" data-pane="week" id="rosterpanel">
-      <div class="panel-head"><h2>My roster</h2><span class="note" id="roster-note"></span></div>
-      <div class="tblwrap"><table class="st" id="roster"></table></div>
-    </section>
   </div>
   <aside class="spread" id="spread" hidden aria-label="Player spread"></aside>
   <div class="dock" id="dock">
@@ -2890,7 +2885,7 @@ function computeBoard(league, snap, opts){
       const w = pool[0]; if (!w || !(r.val1 > w.val1)) continue;
       pool.shift();
       const frac = r.av ? Math.min(1, r.rosInfo.share/Math.max(r.av.a,1e-6)) : Math.min(1, r.rosInfo.share);
-      plus.push({r, g:r.rosInfo.weekly}); minus.push({r:w, g:w.rosInfo.weekly*frac, for:r.key});
+      plus.push({r, g:r.rosInfo.weekly}); minus.push({r:w, g:w.rosInfo.weekly*frac});
     }
     return {plus, minus};
   }
@@ -2901,33 +2896,6 @@ function computeBoard(league, snap, opts){
     const T = teamWeek0(rows, h, force, team), f = volOf(team);
     if (f===1) return T;
     return {v: M.add(M.zero(), T.v, f), fp: T.fp*f, st: T.st, vol: f};
-  }
-  /* IL returns in a week view, day by day (same idea as rosPlan): a player in an IL slot comes into the lineup from his
-     first game he's likely to play, and from that day your weakest active player (lowest league value) is gone, the drop
-     a manager makes to activate him. He only comes back if he's better than that player. back: key -> first day;
-     cut: key -> day he's gone; cutFor: key -> the returning player's key. Before Dec 22 IL players counted nothing all week. */
-  const IL_BACK = 0.3;
-  function ilBack(rows, h){
-    const back = new Map(), cut = new Map(), cutFor = new Map();
-    if (opts.rosIL==="all" || h==="ros") return {back, cut, cutFor};
-    const act = rows.filter(r=>r.x && !onIL(r)), pool = act.slice().sort((a,b)=>(a.val1||0)-(b.val1||0));
-    let free = Math.max(0, league.size - act.length);   /* an open roster spot takes a return with no drop */
-    for (const r of rows.filter(r=>r.x && onIL(r)).sort((a,b)=>(b.val1||0)-(a.val1||0))){
-      const first = (r.g[h]||[]).find(g=>g.prob>=IL_BACK); if (!first) continue;   /* a 10% chance isn't worth a drop */
-      if (free > 0){ free--; back.set(r.key, first.d); continue; }
-      const w = pool[0]; if (!w || !((r.val1||0) > (w.val1||0))) continue;
-      pool.shift(); back.set(r.key, first.d); cut.set(w.key, first.d); cutFor.set(w.key, r.key);
-    }
-    return {back, cut, cutFor};
-  }
-  /* your IL returns as the board counts them, for the roster to show: per horizon, who comes back (and when, in a week
-     view) and who he pushes out */
-  function ilMoves(h){
-    if (h==="ros"){ const RP = rosPlan(mine), out = {back:new Map(), cut:new Map(), cutFor:new Map()};
-      for (const m of RP.minus){ out.cut.set(m.r.key, null); out.cutFor.set(m.r.key, m.for); out.back.set(m.for, null); }
-      for (const p of RP.plus) if (onIL(p.r) && !out.back.has(p.r.key)) out.back.set(p.r.key, null);
-      return out; }
-    return ilBack(mine, h);
   }
   function teamWeek0(rows, h, force, team){
     if (h==="ros"){
@@ -2942,7 +2910,17 @@ function computeBoard(league, snap, opts){
     /* IL returns, day by day (same idea as rosPlan): a player in an IL slot comes into the lineup from his first game he's
        likely to play, and from that day your weakest active player is gone (the drop a manager makes to activate him).
        He only comes back if he's better than that player. Before Dec 22 IL players counted nothing all week. */
-    const {back, cut} = ilBack(rows, h);
+    const back = new Map(), cut = new Map(), IL_BACK = 0.3;
+    if (opts.rosIL!=="all"){
+      const pool = act.slice().sort((a,b)=>(a.val1||0)-(b.val1||0));
+      let free = Math.max(0, league.size - act.length);   /* an open roster spot takes a return with no drop */
+      for (const r of rows.filter(r=>r.x && onIL(r)).sort((a,b)=>(b.val1||0)-(a.val1||0))){
+        const first = (r.g[h]||[]).find(g=>g.prob>=IL_BACK); if (!first) continue;   /* a 10% chance isn't worth a drop */
+        if (free > 0){ free--; back.set(r.key, first.d); continue; }
+        const w = pool[0]; if (!w || !((r.val1||0) > (w.val1||0))) continue;
+        pool.shift(); back.set(r.key, first.d); cut.set(w.key, first.d);
+      }
+    }
     const ret = rows.filter(r=>back.has(r.key));
     const ps = act.concat(ret).map(r=>({key:r.key, val:r.val1, fit:r._fit||(r._fit=fitOf(r)),
       games:r.g[h].filter(g=>(!back.has(r.key) || g.d>=back.get(r.key)) && (!cut.has(r.key) || g.d<cut.get(r.key)))
@@ -3656,7 +3634,7 @@ function computeBoard(league, snap, opts){
     const res = {rep, map:out}; VSFAS.set(sk, res); return res;
   }
 
-  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vsBestFAvs, ilMoves, vs, vsMove, vsBand, schedule, avgWeek, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
+  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vsBestFAvs, vs, vsMove, vsBand, schedule, avgWeek, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
     suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, MINE_MIN, collapseIdeas, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
@@ -5137,21 +5115,8 @@ function renderIdeas(B){
 const fv = (B,x) => x==null ? "—" : B.pts ? (x>=0?"+":"")+x.toFixed(0) : (x>=0?"+":"")+x.toFixed(2);
 const cls = (B,x) => x==null ? "zero" : Math.abs(x) < (B.pts?0.5:0.005) ? "zero" : x>0 ? "pos" : "neg";
 const last = n => String(n||"").split(" ").slice(-1)[0];
-/* IL returns as the board counts them (who comes back, whose place he takes), per horizon */
-const ILM = new WeakMap();
-function ilOf(B, h){ let m = ILM.get(B); if (!m){ m = {}; ILM.set(B, m); } return m[h] || (m[h] = B.ilMoves ? B.ilMoves(h) : null); }
-function ilNote(B, r, h){
-  const M = ilOf(B, h); if (!M) return "";
-  const nm = k => esc((rowOf(B, k)||{}).name || ""), day = d => d ? ` from ${dow(d)}` : "";
-  if (M.cut.has(r.key)){ const f = M.cutFor.get(r.key);
-    return `<span class="sub2 cutn" title="${esc(`No open roster spot: the board counts ${(rowOf(B,f)||{}).name} coming off IL${M.cut.get(r.key)?" on "+dow(M.cut.get(r.key)):""} and ${r.name}, your lowest-value active player (league z), as the one dropped for him. So with or without ${r.name} is the same, and his number is 0. Another player's number is what keeping ${r.name} instead would cost.`)}">cut for ${nm(f)}${day(M.cut.get(r.key))}</span>`; }
-  if (B.onIL(r) && M.back.has(r.key)){ let f = null; for (const [k,v] of M.cutFor) if (v===r.key) f = k;
-    return `<span class="sub2 backn" title="${esc(`The board counts ${r.name} coming off IL${M.back.get(r.key)?" on "+dow(M.back.get(r.key)):""}${f?`, taking ${(rowOf(B,f)||{}).name}'s spot`:" into an open roster spot"}.`)}">back${day(M.back.get(r.key))}${f?`, for ${nm(f)}`:""}</span>`; }
-  return "";
-}
 function hv(B, r, h, kind){
   const v = r.val[h], sub = [];
-  if (kind==="ro"){ const n = ilNote(B, r, h); if (n) sub.push(n); }
   if (kind==="fa" && r.drop[h] && !r.pinned) sub.push(`<span class="sub2">for ${esc(last(r.drop[h]))}</span>`);
   if (r.ifBack && r.ifBack[h]!=null) sub.push(`<span class="sub2 back" title="value if he were playing">if back ${fv(B,r.ifBack[h])}${r.ifBackDrop&&kind!=="fa"?` (for ${esc(last(r.ifBackDrop))})`:""}</span>`);
   if (kind==="ro" && r.carry && !r.carry.ilSlot && r.carry[h]!=null) sub.push(`<span class="sub2 cost" title="what his roster spot would be worth with the best free agent in it${r.carry.with?` (this week: ${esc(r.carry.with)})`:""}">spot ${fv(B,r.carry[h])}</span>`);
@@ -5208,7 +5173,7 @@ function renderRoster(B){
     if (!m) return `<td class="hv"></td><td class="l csd"></td>`;
     return `<td class="hv" title="${esc(m.il ? `${HLONG[h]}: with him minus without him (an IL spot can't hold a free agent)` : `${HLONG[h]}: with him minus with ${rep.name} in his place`)}"><span class="v ${cls(B,m.total)}">${fv(B,m.total)}</span>${m.il?`<span class="sub2">IL</span>`:""}</td><td class="l csd">${cstrip(B, m.per, lab, m.il ? `${HL[h]}: ${r.name} against not having him` : `${HL[h]}: ${r.name} over ${rep.name}`, ck)}</td>`; };
   $("roster").innerHTML = `<thead><tr>${th("ro","slot","Slot","l")}${th("ro","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(x=>th("ro",x,HL[x],"hcol")).join("")}${V?th("ro","vsfa",`<span title="${esc(rep?`what he gives you over ${rep.name}, the best free-agent pickup, ${HLONG[h].toLowerCase()}: change in expected categories won`:"")}">Over FA</span>`,"hcol")+cstripHead(B, "ro", lab, rep ? `each category: points of ${HLONG[h].toLowerCase()} odds he gives you over ${rep.name}; click a category to sort` : ""):""}${gl?GL_TH:""}</tr></thead><tbody>${
-    rows.map(r=>`<tr data-pick="drop:${esc(r.key)}" class="pick${B.onIL(r)?" il":""}${PICK.drop.includes(r.key)?" picked":""}"><td class="slotc">${esc(r.slot||"")}</td>${nameCell(r)}${daysCell(B,r,true)}${SB.HORIZONS.map(x=>hv(B,r,x,"ro")).join("")}${vsCells(r)}${gl?glCell(B,r):""}</tr>`).join("")}</tbody>`;
+    rows.map(r=>`<tr data-pick="drop:${esc(r.key)}" class="pick${B.onIL(r)?" il":""}${PICK.drop.includes(r.key)?" picked":""}"><td class="slotc">${esc(r.slot||"")}</td>${nameCell(r)}${daysCell(B,r)}${SB.HORIZONS.map(x=>hv(B,r,x,"ro")).join("")}${vsCells(r)}${gl?glCell(B,r):""}</tr>`).join("")}</tbody>`;
 }
 function poolOf(B){
   const want = S.poolBy && S.poolBy[S.cur];
