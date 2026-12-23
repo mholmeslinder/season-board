@@ -731,7 +731,7 @@ table.needs tr.picked td.nm{font-weight:600}
       <li><b>A player's spread</b>: tap any player's name for a side panel built from his box scores. Games at each value: how many of his games landed on each number in each category (or each band of FG% and FT%), so you can see whether he's steady or all-or-nothing. Game by game: every game in order with his average, and × where his team played without him. Made and tried: attempts behind his makes for threes, field goals and free throws. Last 30 days or Season. Compare with (or the vs button on a free agent, which starts with the player he'd replace) puts two players side by side on the same rows and scales.</li>
       <li><b>Players tab</b>: free agents (with strips), every rostered player, or one team. On another team, click their players to get and yours to give.</li>
     </ul>
-    <p><b>Season snippet.</b> This is how the board gets fresh data. On any page of the league on Yahoo, open DevTools (Cmd+Option+J), paste this into the Console and press Enter. It takes a few minutes, then shows a green button: click it, come back here and press Cmd+V. Do it once per league. The first run each season also fetches ESPN box scores, which give season and recent stats and the per-game ranges; they stay in that browser, so later runs are quicker. Yahoo pages load one at a time, and if Yahoo asks it to slow down, the snippet waits and tries again on its own, so you can run both leagues back to back. <button class="btn" type="button" id="copyseason">Copy season snippet</button> <span class="syncmsg" id="copyseasonmsg"></span><br><small>If this one fails on Yahoo's pages for a reason other than Yahoo refusing, the Dec 11 version is still here: <button class="btn" type="button" id="copyseasonold">Copy Dec 11 snippet</button> (it loads about twice as many Yahoo pages).</small></p>
+    <p><b>Season snippet.</b> This is how the board gets fresh data. On any page of the league on Yahoo, open DevTools (Cmd+Option+J), paste this into the Console and press Enter. It takes a few minutes, then shows a green button: click it, come back here and press Cmd+V. Do it once per league. The first run each season also fetches ESPN box scores, which give season and recent stats and the per-game ranges; they stay in that browser, so later runs are quicker. Yahoo pages load one at a time, and if Yahoo asks it to slow down, the snippet waits and tries again on its own, so you can run both leagues back to back. <button class="btn" type="button" id="copyseason">Copy season snippet</button> <span class="syncmsg" id="copyseasonmsg"></span><br><small>If this one fails on Yahoo’s pages for a reason other than Yahoo refusing, the version from before Dec 22 (it doesn’t read your remaining schedule) is still here: <button class="btn" type="button" id="copyseasonold">Copy pre–Dec 22 snippet</button> (it loads about twice as many Yahoo pages).</small></p>
     <pre id="seasonview"></pre>
     <p><b>League settings snippet.</b> The board needs each league's Yahoo settings (scoring, categories, roster slots, add limit). Run this in DevTools on any page of the league, press the green button, then paste here. <button class="btn" type="button" id="copysnip">Copy snippet</button> <span class="syncmsg" id="copymsg"></span></p>
     <pre id="snipview"></pre>
@@ -795,6 +795,688 @@ table.needs tr.picked td.nm{font-weight:600}
 
 </script>
 <script type="text/plain" id="seasonsrc">
+(async function(){
+  /* Season Board: season snapshot v4. Run in DevTools on any page of your Yahoo league.
+     From Yahoo's own pages: every roster's slots and injury tags, the top free agents and waivers, this week's
+     matchup and banked stats, next week's opponent, Yahoo's rest-of-season projection, and last season's stats
+     (kept in this browser for a week, so most runs skip them), the standings, and every finished week's category
+     results (kept in this browser once final, so most runs read no extra pages for them).
+     From ESPN (public, no sign-in): the NBA schedule, and this season's box scores, which stay in this browser.
+     The box scores give each player's season, last 14 and last 30 day averages and single-game ranges, worked out
+     here; only those numbers go into the paste. If ESPN fails, those stats come from Yahoo's pages as before.
+     Yahoo pages load one at a time with a pause, and if Yahoo refuses ("Request denied") the snippet waits and
+     tries again. Nothing here depends on the Yahoo API.
+     Finishes with a button: click it, then paste (Cmd+V) on the Season Board. It also commits the snapshot and a
+     short summary to a GitHub repo (set up once, in a small panel, with a token kept in this browser). */
+  var toast=function(msg,bad){var d=document.createElement('div');d.textContent=msg;
+    d.style.cssText='position:fixed;z-index:2147483647;left:50%;top:18px;transform:translateX(-50%);padding:10px 16px;border-radius:8px;font:600 13px system-ui;color:#fff;box-shadow:0 4px 16px rgba(0,0,0,.3);background:'+(bad?'#9E3C14':'#04564A');
+    document.body.appendChild(d);setTimeout(function(){d.remove();},4000);};
+  var m=location.pathname.match(/\/nba\/(\d+)/); if(!m){toast('Open a page in your Yahoo league first',1);return;}
+  var lid=m[1], base='/nba/'+lid;
+  var nreq=0, ycount={}, sleep=function(ms){return new Promise(function(r){setTimeout(r,ms);});};
+  /* every Yahoo page goes through here: one at a time, at least 0.7 s apart. A refusal ("Request denied", 999
+     or 429) waits 20 s, 1 min, then 2 min and tries again; any other failure is tried twice more. */
+  var lastY=0, YGAP=700, DENY_WAIT=[20,60,120], FAIL_WAIT=[3,10];
+  var get=async function(u,tag){
+    for(var att=0;;att++){
+      var gap=lastY+YGAP+Math.random()*300-Date.now(); if(gap>0) await sleep(gap);
+      lastY=Date.now(); nreq++; tag=tag||'other'; ycount[tag]=(ycount[tag]||0)+1;
+      var r=null, t='', fe=null;
+      try{ r=await fetch(u,{credentials:'include'}); t=await r.text(); }catch(e){ fe=e; }
+      var denied=!!r&&(r.status===999||r.status===429||/Request denied/i.test(t.slice(0,3000)));
+      if(r&&r.ok&&!denied) return new DOMParser().parseFromString(t,'text/html');
+      var W=denied?DENY_WAIT:FAIL_WAIT;
+      if(att>=W.length){
+        if(denied) throw new Error('Yahoo is still refusing this browser ("Request denied") after waiting about 3 minutes. Wait 30-60 minutes, then run it again.');
+        throw new Error('A Yahoo page failed to load ('+(r?'status '+r.status:String(fe&&fe.message||fe))+').');
+      }
+      for(var w=W[att]; w>0; w-=5){ stamp((denied?'Yahoo asked me to slow down. ':'A Yahoo page failed. ')+'Trying again in '+w+' s…'); await sleep(Math.min(5,w)*1000); }
+    }
+  };
+  var STAT=/^(O|Q|GTD|DTD|INJ|NA|P|SUSP)$/;
+  var num=function(s){s=String(s||'').replace(/,/g,'').trim(); if(!s||s==='-')return null; var v=parseFloat(s); return isNaN(v)?null:v;};
+  var pair=function(s){var p=String(s||'').replace(/,/g,'').split('/'); return [num(p[0]),num(p[1])];};
+  var stamp=function(){toast('Season snippet: '+[].slice.call(arguments).join(' '));};
+  var isoAdd=function(iso,n){var d=new Date(iso+'T12:00:00Z'); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10);};
+  var etDay=function(t){return new Date(t).toLocaleDateString('en-CA',{timeZone:'America/New_York'});};
+
+  /*CORE>  pure functions, no page or network access (the tests run this block on its own) */
+  var T={GS:'GSW',NO:'NOP',NY:'NYK',SA:'SAS',UTAH:'UTA',WSH:'WAS'};
+  var NBA30=['ATL','BOS','BKN','CHA','CHI','CLE','DAL','DEN','DET','GSW','HOU','IND','LAC','LAL','MEM','MIA','MIL','MIN','NOP','NYK','OKC','ORL','PHI','PHX','POR','SAC','SAS','TOR','UTA','WAS'];
+  var DEAD=/^STATUS_(POSTPONED|CANCELED|CANCELLED|SUSPENDED|FORFEIT)$/;
+  var abOf=function(co){var a=((co||{}).team||{}).abbreviation||''; return T[a]||a;};
+  var cupFinal=function(ev){var n=(((ev.competitions||[])[0]||{}).notes||[]).map(function(x){return x.headline||'';}).join(' ');
+    return /cup/i.test(n)&&/championship|final\b/i.test(n);};
+  /* NBA schedule from ESPN scoreboard events. Each game counts once, on its US Eastern date. Postponed or cancelled
+     games, the NBA Cup final (not a regular-season game) and games whose teams aren't set yet (Cup knockout
+     placeholders) are left out; the last kind is listed in tbd so the board can say so. */
+  var schedFrom=function(events){
+    var seen={}, sched={}, started={}, opp={}, tbd=[];
+    events.forEach(function(ev){
+      if(!ev||seen[ev.id])return; seen[ev.id]=1;
+      var st=(ev.status||{}).type||{}, cs=((ev.competitions||[])[0]||{}).competitors||[];
+      if(DEAD.test(st.name||'')||cupFinal(ev))return;
+      var d=ev.date?etDay(ev.date):ev._day, ab=cs.map(abOf);
+      if(cs.length!==2||ab.some(function(a){return NBA30.indexOf(a)<0;})){ tbd.push({d:d, teams:ab.filter(function(a){return NBA30.indexOf(a)>=0;})}); return; }
+      cs.forEach(function(co,ix){var a=ab[ix];
+        (sched[a]=sched[a]||[]).push(d); if(st.state&&st.state!=='pre')(started[a]=started[a]||[]).push(d);
+        (opp[a]=opp[a]||[]).push({d:d,o:ab[1-ix],h:co.homeAway==='home'?1:0});});
+    });
+    Object.keys(sched).forEach(function(k){sched[k].sort(); opp[k].sort(function(x,y){return x.d<y.d?-1:x.d>y.d?1:0;});});
+    return {sched:sched, started:started, opp:opp, tbd:tbd};
+  };
+  /* one ESPN box score -> rows [athleteId, fgm, fga, ftm, fta, tpm, pts, reb, ast, stl, blk, to, min, tpa] */
+  var parseBox=function(j){
+    var rows=[], ath={};
+    ((j.boxscore||{}).players||[]).forEach(function(tm){
+      var ab=T[tm.team.abbreviation]||tm.team.abbreviation, st=(tm.statistics||[])[0]; if(!st)return;
+      var K=st.keys||[], N=st.names||st.labels||[];
+      var ix=function(k,n){var i=K.indexOf(k); return i>=0?i:N.indexOf(n);};
+      var I={min:ix('minutes','MIN'),pts:ix('points','PTS'),fg:ix('fieldGoalsMade-fieldGoalsAttempted','FG'),tp:ix('threePointFieldGoalsMade-threePointFieldGoalsAttempted','3PT'),
+        ft:ix('freeThrowsMade-freeThrowsAttempted','FT'),reb:ix('rebounds','REB'),ast:ix('assists','AST'),stl:ix('steals','STL'),blk:ix('blocks','BLK'),to:ix('turnovers','TO')};
+      var bad=Object.keys(I).filter(function(k){return I[k]<0;}); if(bad.length) throw new Error('ESPN box score format changed (no '+bad.join(', ')+')');
+      (st.athletes||[]).forEach(function(a){
+        if(a.didNotPlay||!a.stats||!a.stats.length||!a.athlete)return;
+        var s=a.stats, n1=function(i){return parseFloat(s[i])||0;}, pr=function(i){var p=String(s[i]||'0-0').split('-'); return [+p[0]||0,+p[1]||0];};
+        var fg=pr(I.fg), tp=pr(I.tp), ft=pr(I.ft), mn=n1(I.min);
+        var r=[String(a.athlete.id),fg[0],fg[1],ft[0],ft[1],tp[0],n1(I.pts),n1(I.reb),n1(I.ast),n1(I.stl),n1(I.blk),n1(I.to),mn,tp[1]];
+        if(!(mn>0||r.slice(1,12).some(function(x){return x>0;})||tp[1]>0))return;
+        rows.push(r); ath[r[0]]=[a.athlete.displayName,ab];
+      });
+    });
+    return {rows:rows, ath:ath};
+  };
+  /* Yahoo names to ESPN ids: by name, team breaks ties, Yahoo's "N. Last" form by initial */
+  var NFOLD={'ł':'l','ø':'o','đ':'d','ð':'d','þ':'th','ß':'ss','æ':'ae','œ':'oe','ı':'i'};
+  var normName=function(s){
+    s=String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
+    s=s.replace(/[łøđðþßæœı]/g,function(c){return NFOLD[c];});
+    s=s.replace(/[.'’`]/g,'').replace(/[-‐]/g,' ').replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
+    return s.replace(/\s+(jr|sr|ii|iii|iv|v)$/,'');
+  };
+  var nameIndex=function(ath){var byName={}, byLast={};
+    Object.keys(ath||{}).forEach(function(id){var nm=ath[id][0], tm=ath[id][1], p={id:id,name:nm,team:T[tm]||tm}, n=normName(nm), l=n.split(' ').slice(1).join(' ');
+      (byName[n]=byName[n]||[]).push(p); (byLast[l]=byLast[l]||[]).push(p);});
+    return {byName:byName, byLast:byLast};};
+  var matchName=function(yName, yTeam, idx){
+    yTeam=T[yTeam]||yTeam; var n=normName(yName), c=idx.byName[n]||[];
+    if(c.length===1) return {id:c[0].id, how:'name'};
+    if(c.length>1){var t=c.filter(function(p){return p.team===yTeam;}); return t.length===1?{id:t[0].id,how:'name+team'}:{id:null,how:'ambiguous'};}
+    var mm=n.match(/^([a-z]) (.+)$/);
+    if(mm){ c=(idx.byLast[mm[2]]||[]).filter(function(p){return normName(p.name)[0]===mm[1];});
+      if(c.length>1) c=c.filter(function(p){return p.team===yTeam;});
+      if(c.length===1) return {id:c[0].id, how:'initial'}; }
+    /* short or long first name on the same team: Nic/Nicolas, Herb/Herbert, Cam/Cameron */
+    var sp=n.split(' '), f=sp[0], l=sp.slice(1).join(' ');
+    if(l){ c=(idx.byLast[l]||[]).filter(function(p){var g=normName(p.name).split(' ')[0];
+        return p.team===yTeam&&g.length>=2&&f.length>=2&&(g.indexOf(f)===0||f.indexOf(g)===0);});
+      if(c.length===1) return {id:c[0].id, how:'nickname'}; }
+    return {id:null, how:'miss'};
+  };
+  /* per-game ranges, computed here so no box score leaves this browser.
+     For each window, one array of whole numbers: [games, then for each of RSTAT the 1-in-10, 1-in-4, middle,
+     3-in-4 and 9-in-10 single-game values, then for each of RRATIO the games with an attempt and the same five
+     values in thousandths]. Values are real single games (nearest rank), so counts stay whole. */
+  var RSTAT=['fgm','fga','ftm','fta','tpm','pts','reb','ast','stl','blk','to'], RRATIO=[['fgm','fga'],['ftm','fta']], QS=[.1,.25,.5,.75,.9];
+  var qset=function(xs){xs.sort(function(a,b){return a-b;}); var n=xs.length;
+    return QS.map(function(p){return xs[Math.min(n-1,Math.max(0,Math.ceil(p*n)-1))];});};
+  var summarize=function(gl){
+    var out=[gl.length];
+    RSTAT.forEach(function(k,i){ out.push.apply(out, qset(gl.map(function(g){return Math.round(g[i+1]||0);}))); });
+    RRATIO.forEach(function(nd){ var a=RSTAT.indexOf(nd[0])+1, b=RSTAT.indexOf(nd[1])+1;
+      var xs=gl.filter(function(g){return (g[b]||0)>0;}).map(function(g){return Math.round(1000*g[a]/g[b]);});
+      out.push(xs.length); out.push.apply(out, xs.length?qset(xs):[0,0,0,0,0]); });
+    return out;
+  };
+  var RWIN={season:null, l30:30};
+  var buildRanges=function(E, players, rostered, today){
+    var idx=nameIndex(E.ath), s0=Date.parse(E.start+'T12:00:00Z'), tDay=Math.round((Date.parse(today+'T12:00:00Z')-s0)/864e5);
+    var R={v:1, start:E.start, through:E.through, games:E.games, today:today, stats:RSTAT, ratios:RRATIO.map(function(x){return x.join('/');}),
+      windows:RWIN, p:{}, matched:0, ambiguous:[], missed:[]};
+    Object.keys(players).forEach(function(key){
+      var p=players[key], mt=matchName(p.name, p.nba, idx);
+      if(!mt.id){ if(rostered[key]) (mt.how==='ambiguous'?R.ambiguous:R.missed).push(p.name+' ('+p.nba+')'); return; }
+      R.matched++;
+      var gl=(E.g[mt.id]||[]).filter(function(g){return g[0]<=tDay;}), r={};
+      Object.keys(RWIN).forEach(function(w){ var d=RWIN[w], gs=d?gl.filter(function(g){return g[0]>tDay-d;}):gl; if(gs.length) r[w]=summarize(gs); });
+      if(Object.keys(r).length) R.p[key]=r;
+    });
+    return R;
+  };
+  /* per-game averages from the box scores, in the same form as Yahoo's per-game views:
+     [games, fgm, fga, ftm, fta, tpm, pts, reb, ast, stl, blk, to], for the season and the last 14 and 30 days */
+  var EWIN={season:null, l14:14, l30:30};
+  var espnLines=function(E, players, today){
+    var idx=nameIndex(E.ath), s0=Date.parse(E.start+'T12:00:00Z'), tDay=Math.round((Date.parse(today+'T12:00:00Z')-s0)/864e5), lines={}, miss=[];
+    Object.keys(players).forEach(function(key){
+      var p=players[key], mt=matchName(p.name, p.nba, idx); if(!mt.id){ miss.push(key); return; }
+      var gl=(E.g[mt.id]||[]).filter(function(g){return g[0]<=tDay;}), r={};
+      Object.keys(EWIN).forEach(function(w){ var d=EWIN[w], gs=d?gl.filter(function(g){return g[0]>tDay-d;}):gl; if(!gs.length) return;
+        var v=[gs.length]; for(var i=1;i<=11;i++){ var t=0; gs.forEach(function(g){t+=g[i]||0;}); v.push(Math.round(100*t/gs.length)/100); }
+        r[w]=v; });
+      lines[key]=r;
+    });
+    return {lines:lines, miss:miss};
+  };
+  /*<CORE*/
+
+  /*RESULTS>  league standings and finished weeks' category results from Yahoo's pages, as pure functions on a parsed
+     page (the tests run this block on its own). Standings come from the table on the league's home page; a week's
+     results come from that week's matchup page, where Yahoo shades the winner's cell in each category (a tie shades
+     neither) and the last column is each team's score. */
+  var RES={
+    txt:function(e){return (e&&e.textContent||'').replace(/\s+/g,' ').trim();},
+    teamId:function(a,lid){var m=a&&(a.getAttribute('href')||'').match(new RegExp('/nba/'+lid+'/(\\d+)/?$')); return m?+m[1]:null;},
+    /* a row's link to a team: Yahoo puts the logo and the name in separate links, so take the one with text */
+    link:function(tr,lid){var as=[].slice.call(tr.querySelectorAll('a[href]')).filter(function(a){return RES.teamId(a,lid);}); return as.find(function(a){return RES.txt(a);})||as[0]||null;},
+    /* a M/D date in the season that started in year s0 (October to June) */
+    iso:function(s0,mo,da){return (mo>=8?s0:s0+1)+'-'+String(mo).padStart(2,'0')+'-'+String(da).padStart(2,'0');},
+    standings:function(doc,lid){
+      var tbl=doc.querySelector('#standingstable'); if(!tbl) return null;
+      var H=[].slice.call(tbl.querySelectorAll('thead th')).map(RES.txt), ix=function(re){for(var i=0;i<H.length;i++) if(re.test(H[i])) return i; return -1;};
+      var iR=ix(/^Rank$/i), iW=ix(/^W-L-T$/i), iP=ix(/^Pct$/i), iG=ix(/^GB$/i), iL=ix(/^Last Week$/i); if(iW<0) return null;
+      var wlt=function(s){var p=String(s||'').split('-').map(Number); return p.length>=2&&!p.some(isNaN)?{w:p[0],l:p[1],t:p[2]||0}:null;};
+      var rows=[];
+      [].slice.call(tbl.querySelectorAll('tbody tr')).forEach(function(tr){
+        var c=[].slice.call(tr.children), a=RES.link(tr,lid), id=RES.teamId(a,lid), r=wlt(RES.txt(c[iW])); if(!id||!r) return;
+        rows.push({rank:iR>=0?(parseInt(RES.txt(c[iR]),10)||null):rows.length+1, id:id, team:RES.txt(a), w:r.w, l:r.l, t:r.t,
+          pct:iP>=0?(parseFloat(RES.txt(c[iP]))||0):null, gb:iG>=0?RES.txt(c[iG]):null, last:iL>=0?wlt(RES.txt(c[iL])):null});
+      });
+      return rows.length?rows:null;
+    },
+    /* one week's matchup page -> {week, days, cols, teams:{id:{id, team, opp, oppId, w, l, t, score, cats:{label:'w'|'l'|'t'}, tot}}},
+       {bye:true} for a team with no opponent, or {err} when the page isn't what's expected */
+    week:function(doc,lid,s0){
+      var hd=function(t){return [].slice.call(t.querySelectorAll('thead th'));};
+      var tbl=[].slice.call(doc.querySelectorAll('table')).find(function(t){var h=hd(t); return h.length>3&&RES.txt(h[0])==='Team'&&t.querySelector('tbody a[href]');});
+      if(!tbl) return {err:"no team totals table on the page"};
+      var H=hd(tbl), labels=H.map(RES.txt), titles=H.map(function(th){return th.getAttribute('title')||'';});
+      var trs=[].slice.call(tbl.querySelectorAll('tbody tr')).filter(function(tr){return RES.link(tr,lid);});
+      if(trs.length===1) return {bye:true, id:RES.teamId(RES.link(trs[0],lid),lid)};
+      if(trs.length!==2) return {err:'expected 2 teams in the totals table, found '+trs.length};
+      var rows=trs.map(function(tr){var c=[].slice.call(tr.children), a=RES.link(tr,lid);
+        return {id:RES.teamId(a,lid), team:RES.txt(a), cells:c.map(RES.txt), sel:c.map(function(td){return /(^|\s)Bg-selected(\s|$)/.test(td.getAttribute('class')||'');})};});
+      var cols=[], scoreIx=-1;
+      labels.forEach(function(l,i){ if(!i) return; if(!l){ scoreIx=i; return; } if(/\//.test(rows[0].cells[i]+rows[1].cells[i])) return; cols.push(i); });
+      if(!cols.length) return {err:'no category columns in the totals table'};
+      var text=RES.txt(doc.body), wm=text.match(/Week (\d+) stats may change/), out={week:wm?+wm[1]:null, days:[], cols:cols.map(function(i){return {label:labels[i], title:titles[i]};}), teams:{}};
+      /* the week's days: the date links on the page, else the "Totals Mon 11/30 Tue 12/1 ..." row */
+      [].slice.call(doc.querySelectorAll('a[href*="date="]')).forEach(function(a){var m=(a.getAttribute('href')||'').match(/date=(\d{4}-\d\d-\d\d)/); if(m&&out.days.indexOf(m[1])<0) out.days.push(m[1]);});
+      if(!out.days.length){ var tx=text.slice(Math.max(0,text.search(/Totals/))), re=/(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s*(\d{1,2})\/(\d{1,2})/g, mm, prev=null;
+        while((mm=re.exec(tx))){ var d=RES.iso(s0,+mm[1],+mm[2]); if(prev&&d!==RES.next(prev)) break; if(out.days.indexOf(d)<0) out.days.push(d); prev=d; } }
+      out.days.sort();
+      var shaded=false;
+      rows.forEach(function(r,k){ var o=rows[1-k], cats={}, tot={}, n={w:0,l:0,t:0};
+        cols.forEach(function(i){ var a=r.sel[i], b=o.sel[i]; if(a||b) shaded=true; var x=a&&!b?'w':b&&!a?'l':'t'; cats[labels[i]]=x; n[x]++;
+          var v=parseFloat(r.cells[i].replace(/,/g,'')); tot[labels[i]]=isNaN(v)?null:v; });
+        labels.forEach(function(lb,i){ if(i&&lb&&/\//.test(r.cells[i])) tot[lb]=r.cells[i].replace(/,/g,'').split('/').map(Number); });
+        var sc=scoreIx>=0?parseFloat(r.cells[scoreIx]):NaN;
+        out.teams[r.id]={id:r.id, team:r.team, opp:o.team, oppId:o.id, w:n.w, l:n.l, t:n.t, score:isNaN(sc)?null:sc, cats:cats, tot:tot}; });
+      /* who was on each roster that week: the players table (#statTable…) shows both teams side by side, each half
+         starting with the slot and the player ("Name … NBA - POS"). Left half is the first team in the totals table. */
+      var pt=doc.querySelector('table[id^="statTable"]');
+      if(pt){ var half=[[],[]];
+        [].slice.call(pt.querySelectorAll('tbody tr')).forEach(function(tr){ var c=[].slice.call(tr.children), ps=[];
+          c.forEach(function(td,i){ if(td.querySelector('a[href*="/players/"]')) ps.push(i); });
+          ps.slice(0,2).forEach(function(i,k){ var td=c[i], a=[].slice.call(td.querySelectorAll('a[href*="/players/"]')).find(function(x){return RES.txt(x);}),
+              m=RES.txt(td).match(/\b([A-Z]{2,4}) - ([A-Z,]+)\s*$/), slot=RES.txt(c[i-1]);
+            if(a) half[ps.length===2?k:(i<c.length/2?0:1)].push([RES.txt(a), m?m[1]:'', slot]); }); });
+        rows.forEach(function(r,k){ if(half[k].length) out.teams[r.id].roster=half[k]; }); }
+      var ts=Object.keys(out.teams).map(function(i){return out.teams[i];});
+      if(!shaded&&ts.some(function(t){return t.score>0;})) return {err:"the page doesn't mark who won each category any more"};
+      if(ts.some(function(t){return t.score!=null&&t.score!==t.w;})) out.mismatch=true;
+      return out;
+    },
+    next:function(iso){var d=new Date(iso+'T12:00:00Z'); d.setUTCDate(d.getUTCDate()+1); return d.toISOString().slice(0,10);}
+  };
+  /*<RESULTS*/
+
+  /* ---------- ESPN box scores, kept in this browser (IndexedDB, else localStorage) ---------- */
+  var ESPN='https://site.api.espn.com/apis/site/v2/sports/basketball/nba/', CK='seasonboard.espn.v1';
+  var espnStat={days:0, fetched:0, cached:0, failed:0, store:'none'};
+  var pool=async function(items, n, fn){var i=0; await Promise.all(Array.from({length:n},async function(){while(i<items.length){var x=items[i++]; await fn(x);}}));};
+  var idbP=null, idb=function(){ if(!idbP) idbP=new Promise(function(res){ try{ var r=indexedDB.open('seasonboard',1);
+      r.onupgradeneeded=function(){r.result.createObjectStore('kv');}; r.onsuccess=function(){res(r.result);}; r.onerror=r.onblocked=function(){res(null);};
+    }catch(e){res(null);} }); return idbP; };
+  var kvGet=async function(k){var db=await idb(); if(!db)return null; return new Promise(function(res){ try{ var q=db.transaction('kv').objectStore('kv').get(k);
+    q.onsuccess=function(){res(q.result||null);}; q.onerror=function(){res(null);}; }catch(e){res(null);} });};
+  var kvPut=async function(k,v){var db=await idb(); if(!db)return false; return new Promise(function(res){ try{ var tx=db.transaction('kv','readwrite'); tx.objectStore('kv').put(v,k);
+    tx.oncomplete=function(){res(true);}; tx.onerror=tx.onabort=function(){res(false);}; }catch(e){res(false);} });};
+  var espnPull=async function(){
+    var cache=await kvGet(CK);
+    if(!cache){ try{ cache=JSON.parse(localStorage.getItem(CK)||'null'); }catch(e){} }   /* an older run kept it in localStorage */
+    var sb0=await (await fetch(ESPN+'scoreboard')).json(), lg=(sb0.leagues||[])[0]||{}, year=(lg.season||{}).year;
+    if(!cache||cache.year!==year) cache={year:year, days:{}, games:{}, ath:{}};
+    var today=etDay(Date.now()), recent=isoAdd(today,-2);
+    var cal=(lg.calendar||[]).map(function(x){return String(x&&x.startDate||x).slice(0,10);}).filter(function(d){return /^\d{4}-\d\d-\d\d$/.test(d)&&d<=today;});
+    if(!cal.length){ for(var d0=(lg.calendarStartDate||'').slice(0,10)||isoAdd(today,-60); d0<=today; d0=isoAdd(d0,1)) cal.push(d0); }
+    var todo=cal.filter(function(d){return !cache.days[d]||d>=recent;});
+    var games=[], dayEv={}, dayOk={};
+    await pool(todo, 6, async function(d){
+      try{ var j=await (await fetch(ESPN+'scoreboard?dates='+d.replace(/-/g,''))).json(), done=true; dayEv[d]=[];
+        (j.events||[]).forEach(function(ev){
+          if(((ev.season||{}).type)!==2) return;   /* regular season only, like Yahoo */
+          if(cupFinal(ev)) return;                  /* the NBA Cup final doesn't count in season stats */
+          var st=(ev.status||{}).type||{};
+          if(DEAD.test(st.name||'')) return;
+          if(st.state!=='post'){ done=false; return; }
+          dayEv[d].push(ev.id);
+          if(!cache.games[ev.id]||d>=recent) games.push({id:ev.id, d:d}); });
+        dayOk[d]=done;
+      }catch(e){ espnStat.failed++; }
+      if(++espnStat.days%15===0) stamp('ESPN days '+espnStat.days+'/'+todo.length);
+    });
+    /* games cached before box scores kept 3-point attempts (rows of 13) are read once more, so every game has them */
+    var queued={}; games.forEach(function(g){queued[g.id]=1;});
+    Object.keys(cache.games).forEach(function(id){ var G=cache.games[id]; if(!queued[id]&&G&&G.r&&G.r.some(function(r){return r.length<14;})) games.push({id:id, d:G.d}); });
+    var left=games.length;
+    await pool(games, 6, async function(g){
+      try{ var j=await (await fetch(ESPN+'summary?event='+g.id)).json(), b=parseBox(j);
+        if(b.rows.length){ cache.games[g.id]={d:g.d, r:b.rows}; Object.assign(cache.ath, b.ath); espnStat.fetched++; } else espnStat.failed++;
+      }catch(e){ espnStat.failed++; if(/format changed/.test(e.message)) throw e; }
+      if(--left%25===0&&left>0) stamp('ESPN box scores, '+left+' to go');
+    });
+    Object.keys(dayOk).forEach(function(d){ cache.days[d]=dayOk[d]&&d<recent&&dayEv[d].every(function(id){return !!cache.games[id];}); });
+    if(await kvPut(CK, cache)){ espnStat.store='indexeddb'; try{localStorage.removeItem(CK);}catch(e){} }
+    else { try{ localStorage.setItem(CK, JSON.stringify(cache)); espnStat.store='localstorage'; }catch(e){ espnStat.store='none'; } }
+    var ids=Object.keys(cache.games).sort(function(a,b){return cache.games[a].d<cache.games[b].d?-1:cache.games[a].d>cache.games[b].d?1:0;});
+    var start=ids.length?cache.games[ids[0]].d:today, through=ids.length?cache.games[ids[ids.length-1]].d:null, s0=Date.parse(start+'T12:00:00Z');
+    var g={}, ath={}, tg={};
+    ids.forEach(function(id){var G=cache.games[id], dd=Math.round((Date.parse(G.d+'T12:00:00Z')-s0)/864e5), tc={};
+      G.r.forEach(function(r){(g[r[0]]=g[r[0]]||[]).push([dd].concat(r.slice(1))); if(cache.ath[r[0]]){ ath[r[0]]=cache.ath[r[0]]; var t0=cache.ath[r[0]][1]; tc[t0]=(tc[t0]||0)+1; }});
+      /* the two teams in this game: the two most common teams among its players (a player traded since counts for his new team) */
+      Object.keys(tc).sort(function(a,b){return tc[b]-tc[a];}).slice(0,2).forEach(function(t0){ if(tc[t0]>=3) (tg[t0]=tg[t0]||[]).push(dd); });});
+    espnStat.cached=ids.length-espnStat.fetched;
+    return {season:year, start:start, through:through, games:ids.length, ath:ath, g:g, tg:tg};
+  };
+
+  try{
+    stamp('reading league…');
+    var espnP=espnPull().catch(function(e){return {error:String(e&&e.message||e)};});   /* ESPN runs alongside the Yahoo pages */
+    var home=await get(base,'league');
+    var my=[].slice.call(home.querySelectorAll('a')).find(function(a){return /My Team/.test(a.textContent)&&new RegExp('/nba/'+lid+'/\\d+').test(a.getAttribute('href')||'');});
+    var myId=my?(my.getAttribute('href').match(/\/(\d+)\/?$/)||[])[1]:null;
+    var mu=await get(base+'/matchup','league'); var mt=mu.body.innerText.replace(/\s+/g,' ');
+    var wk=(mt.match(/Week (\d+)/)||[])[1]; var yr=new Date().getFullYear(), days=[], S0=(new Date().getMonth()>=8?yr:yr-1);
+    (mt.slice(Math.max(0,mt.search(/Live Totals/))).match(/(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{1,2})\/(\d{1,2})/g)||[]).forEach(function(s){
+      var p=s.split(' ')[1].split('/'), iso=RES.iso(S0,+p[0],+p[1]); if(days.indexOf(iso)<0)days.push(iso);});
+
+    /* rosters: slots + tags */
+    var rosters={}, me=null, misses=0, oppId=null, teamById={};
+    /* team ids from the league page's links, so the loop stops at the last team instead of probing past it */
+    var tids=[]; [].slice.call(home.querySelectorAll('a')).forEach(function(a){var mm=(a.getAttribute('href')||'').match(new RegExp('/nba/'+lid+'/(\\d+)/?$')); if(mm&&tids.indexOf(+mm[1])<0)tids.push(+mm[1]);});
+    var maxT=tids.length>=4?Math.min(20,Math.max.apply(null,tids)):20;
+    stamp('rosters…');
+    for(var t=1;t<=maxT;t++){
+      var d=await get(base+'/'+t,'rosters'); var title=d.title.split('|')[0].trim(); if(!/ - /.test(title)){ if(++misses>2)break; continue; }
+      var team=title.replace(/^.*? - /,''), list=[];
+      [].slice.call(d.querySelectorAll('table tbody tr')).forEach(function(tr){
+        var a=tr.querySelector('a.name'); if(!a)return; var cell=a.closest('td')||tr, txt=cell.innerText.replace(/\s+/g,' ');
+        var tp=txt.match(/([A-Z]{2,4}) - ([A-Z,]+)/);
+        var st=[].slice.call(cell.querySelectorAll('abbr,span')).map(function(e){return e.textContent.trim();}).find(function(x){return STAT.test(x);})||'';
+        list.push({name:a.textContent.trim(),nba:tp?tp[1]:'',pos:tp?tp[2]:'',slot:((tr.querySelector('td')||{}).innerText||'').trim(),status:st});});
+      if(list.length){rosters[team]=list; teamById[t]=team; if(String(t)===String(myId)){me=team;
+        var vm=[].slice.call(d.querySelectorAll('a')).map(function(a){return a.getAttribute('href')||'';}).find(function(h){return /mid2=\d+/.test(h);});
+        if(vm) oppId=(vm.match(/mid2=(\d+)/)||[])[1];}}
+    }
+
+    /* this week's banked stats for me and my opponent: daily team pages, active slots only */
+    var now0=new Date(), today0=now0.getFullYear()+'-'+String(now0.getMonth()+1).padStart(2,'0')+'-'+String(now0.getDate()).padStart(2,'0');
+    var matchup=null;
+    if(myId&&oppId&&teamById[oppId]){
+      stamp('matchup…');
+      var KEYS=['fgm','fga','ftm','fta','tpm','pts','reb','ast','stl','blk','to'];
+      var bankFor=async function(id){var tot={}; KEYS.forEach(function(k){tot[k]=0;});
+        var bdays=days.filter(function(x){return x<=today0;});
+        for(var bi=0;bi<bdays.length;bi++){ await (async function(iso){
+          var dd=await get(base+'/'+id+'?stat1=S&stat2=D&date='+iso,'matchup'), tbl=[].slice.call(dd.querySelectorAll('table')).find(function(t){return /FGM\/A/.test(t.innerText||t.textContent);}); if(!tbl)return;
+          var hr=[].slice.call(tbl.querySelectorAll('thead tr')).pop(), H=[].slice.call(hr.children).map(function(th){return th.textContent.replace(/\s+/g,' ').trim();});
+          var ix=function(n){return H.indexOf(n);};
+          [].slice.call(tbl.querySelectorAll('tbody tr')).forEach(function(tr){var c=[].slice.call(tr.children).map(function(td){return td.textContent.replace(/\s+/g,' ').trim();});
+            if(/^(BN|IL|IL\+)$/.test(c[0])||!tr.querySelector('a.name'))return;
+            var cx=function(n){var i=ix(n); return i<0?null:c[c.length-(H.length-i)];};
+            var fg=pair(cx('FGM/A*')), ft=pair(cx('FTM/A*'));
+            var v={fgm:fg[0],fga:fg[1],ftm:ft[0],fta:ft[1],tpm:num(cx('3PTM')),pts:num(cx('PTS')),reb:num(cx('REB')),ast:num(cx('AST')),stl:num(cx('ST')),blk:num(cx('BLK')),to:num(cx('TO'))};
+            KEYS.forEach(function(k){tot[k]+=v[k]||0;});});
+        })(bdays[bi]); } return tot;};
+      var bk=[await bankFor(myId), await bankFor(oppId)];
+      matchup={opp:teamById[oppId], oppId:oppId, banked:{me:bk[0],opp:bk[1]}, through:today0};
+    }
+    /* next week's opponent and dates */
+    if(myId&&wk){ try{
+      var nd=await get(base+'/'+myId+'?week='+(+wk+1),'matchup');
+      var hs=[].slice.call(nd.querySelectorAll('a')).map(function(a){return a.getAttribute('href')||'';});
+      var nx=hs.map(function(h){return (h.match(/mid2=(\d+)/)||[])[1];}).find(Boolean);
+      var nm=await get(base+'/matchup?week='+(+wk+1)+'&mid1='+myId,'matchup');
+      var nds=[]; [].slice.call(nm.querySelectorAll('a')).forEach(function(a){var m2=(a.getAttribute('href')||'').match(/date=(\d{4}-\d{2}-\d{2})/); if(m2&&nds.indexOf(m2[1])<0)nds.push(m2[1]);});
+      if(nx&&teamById[nx]){ matchup=matchup||{}; matchup.next={opp:teamById[nx], oppId:nx, week:+wk+1, days:nds.sort()}; }
+    }catch(e){} }
+
+    /* the rest of the regular season (Dec 22): the league's Settings page gives the playoff weeks and the trade end
+       date, and your team's page for each later week names that week's opponent (the same link as next week's).
+       Both are kept in this browser for the season, so the first run reads about one page per remaining week and later
+       runs read none. If anything here fails the pull goes on without it, as before. */
+    var league=null, schedule=[], schWarn=[];
+    if(myId&&wk){ try{
+      var LK='seasonboard.league.v1.'+lid, lc=null; try{ lc=await kvGet(LK); }catch(e){}
+      if(!lc||lc.season!==(new Date().getMonth()>=8?yr:yr-1)) lc={season:(new Date().getMonth()>=8?yr:yr-1), info:null, opp:{}};
+      if(!lc.info){ stamp('league settings…');
+        var sd=await get(base+'/settings','settings'), SR={};
+        [].slice.call(sd.querySelectorAll('tr')).forEach(function(tr){ var c=[].slice.call(tr.querySelectorAll('th,td')).map(function(x){return x.textContent.replace(/\s+/g,' ').trim();});
+          if(c.length>=2&&c[0]) SR[c[0].replace(/:$/,'').toLowerCase()]=c[1]; });
+        var po=SR['playoffs']||'', pw=(po.match(/Weeks?\s+([\d,\sand]+)/i)||[])[1]||'', pws=(pw.match(/\d+/g)||[]).map(Number);
+        lc.info={playoffWeeks:pws, playoffStart:pws.length?Math.min.apply(null,pws):null, playoffTeams:+((po.match(/(\d+)\s+teams/i)||[])[1])||null,
+          playoffEnds:(po.match(/ends\s+([^)]+)/i)||[])[1]||null, tradeEnd:SR['trade end date']||null, read:today0};
+      }
+      league=lc.info;
+      var last=league.playoffStart?league.playoffStart-1:null;
+      if(!last) schWarn.push("The league's Settings page didn't give the playoff weeks, so the board guesses the rest of your schedule.");
+      for(var w2=+wk+2; last && w2<=last; w2++){
+        if(!lc.opp[w2]){ stamp('schedule, week '+w2+'…');
+          var td=await get(base+'/'+myId+'?week='+w2,'schedule');
+          var mid=[].slice.call(td.querySelectorAll('a')).map(function(a){return ((a.getAttribute('href')||'').match(/mid2=(\d+)/)||[])[1];}).find(Boolean);
+          if(mid&&teamById[mid]) lc.opp[w2]={oppId:mid, opp:teamById[mid]}; else { schWarn.push('Week '+w2+"'s opponent wasn't on your team page, so the board guesses it."); break; }
+        }
+        schedule.push({week:w2, opp:lc.opp[w2].opp, oppId:lc.opp[w2].oppId});
+      }
+      if(matchup&&matchup.opp) schedule.unshift({week:+wk, opp:matchup.opp, oppId:matchup.oppId});
+      if(matchup&&matchup.next) schedule.splice(1,0,{week:+wk+1, opp:matchup.next.opp, oppId:matchup.next.oppId});
+      await kvPut(LK, lc);
+    }catch(e){ schWarn.push('Reading the rest of your schedule failed ('+String(e&&e.message||e).slice(0,100)+'), so the board guesses it.'); } }
+
+    /* player stats. Yahoo's pages give the rest-of-season projection (and the list of top free agents) and last
+       season (kept in this browser for a week). Season, last 14 and last 30 days come from the ESPN box scores the
+       snippet already has; if ESPN failed, they come from Yahoo's pages as they used to. */
+    var season=(new Date().getMonth()>=8?yr:yr-1);
+    var SOURCES={proj:'S_PSR', season:'S_AS_'+season, l14:'S_AL14', l30:'S_AL30', prev:'S_AS_'+(season-1)};
+    var TOTALS={proj:true};      // projection view is rest-of-season totals; the others are already per game
+    var players={}, faOrder=[];
+    var parsePage=function(d, src, isFA){
+      var tbl=d.querySelector('table'); if(!tbl)return 0;
+      var hr=[].slice.call(tbl.querySelectorAll('thead tr')).pop(); if(!hr)return 0;
+      var H=[].slice.call(hr.children).map(function(th){return th.innerText.replace(/\s+/g,' ').trim();});
+      var ix=function(n){return H.indexOf(n);};
+      var I={gp:ix('GP*'),fg:ix('FGM/A*'),ft:ix('FTM/A*'),tpm:ix('3PTM'),pts:ix('PTS'),reb:ix('REB'),ast:ix('AST'),stl:ix('ST'),blk:ix('BLK'),to:ix('TO'),rk:ix('Current')};
+      var n=0;
+      [].slice.call(tbl.querySelectorAll('tbody tr')).forEach(function(tr){
+        var a=tr.querySelector('a.name'); if(!a)return; var c=[].slice.call(tr.children).map(function(td){return td.innerText.replace(/\s+/g,' ').trim();});
+        var cell=a.closest('td'), txt=cell.innerText.replace(/\s+/g,' '), tp=txt.match(/([A-Z]{2,4}) - ([A-Z,]+)/);
+        var name=a.textContent.trim(), nba=tp?tp[1]:'', key=name+'|'+nba;
+        var st=[].slice.call(cell.querySelectorAll('abbr,span')).map(function(e){return e.textContent.trim();}).find(function(x){return STAT.test(x);})||'';
+        var p=players[key]||(players[key]={name:name,nba:nba,pos:tp?tp[2]:'',status:st,rank:null,s:{}});
+        if(st)p.status=st; if(src==='proj'&&I.rk>=0)p.rank=num(c[I.rk]);
+        var gp=num(c[I.gp]), fg=pair(c[I.fg]), ft=pair(c[I.ft]);
+        var v=[gp,fg[0],fg[1],ft[0],ft[1],num(c[I.tpm]),num(c[I.pts]),num(c[I.reb]),num(c[I.ast]),num(c[I.stl]),num(c[I.blk]),num(c[I.to])];
+        if(gp && v.slice(1).some(function(x){return x!=null;})){
+          if(TOTALS[src]) v=[gp].concat(v.slice(1).map(function(x){return x==null?null:+(x/gp).toFixed(3);}));
+          p.s[src]=v;
+        }
+        if(isFA&&src==='proj'&&faOrder.indexOf(key)<0)faOrder.push(key);
+        n++;
+      });
+      return n;
+    };
+    var nRost=Object.keys(rosters).reduce(function(a,t){return a+rosters[t].length;},0)||300;
+    var tPages=Math.ceil(nRost/25), aPages=8;
+    var pageUrl=function(src,st,c){return base+'/players?status='+st+'&pos=P&stat1='+SOURCES[src]+'&sort=OR&sdir=1&count='+c;};
+    var hasGames=function(src){return Object.keys(players).some(function(k){var v=players[k].s[src]; return v&&v[0]>0;});};
+    var done=0, total=0;
+    /* one view: free agents (A) and/or taken players (T), stopping a list at its first short page */
+    var pullView=async function(src, lists){
+      for(var li=0;li<lists.length;li++){ var st=lists[li], np=st==='A'?aPages:tPages;
+        for(var c=0;c<np*25;c+=25){
+          var n=parsePage(await get(pageUrl(src,st,c),'stats'),src,st==='A');
+          if(++done%5===0) stamp('Yahoo stats '+done+(total?'/'+total:''));
+          if(n<25) break;
+          if(st==='T'&&c===0&&src!=='proj'&&!hasGames(src)) return false;   /* no games in this view yet */
+        } }
+      return true;
+    };
+    var skipped=[];
+    stamp('Yahoo projections…');
+    total=aPages+tPages;
+    await pullView('proj',['A','T']);
+
+    /* last season: from this browser if pulled in the last 7 days, otherwise from Yahoo, then kept */
+    var PK='seasonboard.prev.'+lid, pc=null, prevFrom='yahoo';
+    try{ pc=await kvGet(PK); }catch(e){}
+    if(pc&&pc.season===season-1&&Date.now()-pc.ts<7*864e5&&pc.s){
+      Object.keys(pc.s).forEach(function(k){ if(players[k]) players[k].s.prev=pc.s[k]; }); prevFrom='cache';
+    } else {
+      stamp('Yahoo last season…'); done=0; total=tPages+aPages;
+      if(await pullView('prev',['T','A'])){
+        var ps={}; Object.keys(players).forEach(function(k){ if(players[k].s.prev) ps[k]=players[k].s.prev; });
+        try{ await kvPut(PK,{season:season-1, ts:Date.now(), s:ps}); }catch(e){}
+      } else skipped.push('prev');
+    }
+
+    /* this season: ESPN box scores (already loading alongside), else Yahoo's pages */
+    stamp('ESPN box scores…');
+    var E=null, espnErr=null;
+    try{ E=await espnP; if(E&&E.error){ espnErr=E.error; E=null; } }catch(e){ espnErr=String(e&&e.message||e); }
+    var tried=espnStat.fetched+espnStat.failed;
+    if(E&&!E.games){ espnErr='no box scores came back'; E=null; }
+    if(E&&espnStat.failed>Math.max(5, tried*0.03)){ espnErr=espnStat.failed+' of '+tried+' box scores failed to load'; E=null; }
+    var statsFrom='espn', espnMatch=null, yahooFallback=[];
+    var rosteredKeys={}; Object.keys(rosters).forEach(function(t){rosters[t].forEach(function(r){rosteredKeys[r.name+'|'+r.nba]=1;});});
+    if(E){
+      espnMatch=espnLines(E, players, etDay(Date.now()));
+      /* a rostered player ESPN's names don't match: take this season from Yahoo's taken-player pages */
+      /* (not for players out injured: most of them haven't played, and Yahoo would have nothing more) */
+      yahooFallback=espnMatch.miss.filter(function(k){return rosteredKeys[k]&&!/^(INJ|O|NA|SUSP)$/.test((players[k]||{}).status||'');});
+      if(yahooFallback.length){ stamp('Yahoo season stats for '+yahooFallback.length+' unmatched player'+(yahooFallback.length>1?'s':'')+'…'); done=0; total=tPages; await pullView('season',['T']); }
+      Object.keys(espnMatch.lines).forEach(function(k){ var r=espnMatch.lines[k], p=players[k];
+        Object.keys(EWIN).forEach(function(w){ if(r[w]) p.s[w]=r[w]; else delete p.s[w]; }); });
+    } else {
+      statsFrom='yahoo';
+      var vs=['season','l14','l30'];
+      for(var vi=0;vi<vs.length;vi++){ stamp('Yahoo '+vs[vi]+' stats…'); done=0; total=tPages+aPages; if(!(await pullView(vs[vi],['T','A']))) skipped.push(vs[vi]); }
+    }
+    /* waiver-wire players (status W) — available but not instantly addable */
+    var waiver={};
+    for(var wc=0;wc<200;wc+=25){
+      var wd=await get(base+'/players?status=W&pos=P&stat1=S_PSR&sort=OR&sdir=1&count='+wc,'waivers'), wn=0;
+      [].slice.call(wd.querySelectorAll('table tbody tr')).forEach(function(tr){var a=tr.querySelector('a.name'); if(!a)return;
+        var tp=(a.closest('td').innerText.replace(/\s+/g,' ').match(/([A-Z]{2,4}) - /)||[])[1]||''; waiver[a.textContent.trim()+'|'+tp]=1; wn++;});
+      if(wn<25)break;
+    }
+
+    /* NBA schedule (ESPN) with game state, so tipped games can be excluded. 35 days covers a two-week matchup
+       plus a two-week next matchup. A day that fails is retried once, and a day still missing is reported. */
+    stamp('schedule…');
+    var first=days[0]||etDay(Date.now()), evs=[], badDays=[];
+    var dayList=Array.from({length:35},function(_,k){return isoAdd(first,k);});
+    var getDay=function(iso){return fetch(ESPN+'scoreboard?dates='+iso.replace(/-/g,'')).then(function(r){if(!r.ok)throw new Error(r.status); return r.json();})
+      .then(function(j){(j.events||[]).forEach(function(ev){ev._day=iso; evs.push(ev);}); return true;});};
+    await pool(dayList, 6, async function(iso){ try{ await getDay(iso); }catch(e){ try{ await sleep(800); await getDay(iso); }catch(e2){ badDays.push(iso); } } });
+    var SC=schedFrom(evs), sched=SC.sched, started=SC.started, opp=SC.opp, teamDef={};
+    /* opponent defense: points allowed per game, this season and last (ESPN standings) */
+    await Promise.all([season+1, season].map(function(yy,ix){
+      return fetch('https://site.api.espn.com/apis/v2/sports/basketball/nba/standings?season='+yy).then(function(r){return r.json();}).then(function(j){
+        (j.children||[]).forEach(function(c){c.standings.entries.forEach(function(e){
+          var g=function(n){return ((e.stats.find(function(s){return s.name===n;})||{}).value)||0;};
+          var ab=T[e.team.abbreviation]||e.team.abbreviation, t=teamDef[ab]=teamDef[ab]||{};
+          if(ix===0){t.pa=g('avgPointsAgainst'); t.gp=g('wins')+g('losses');} else t.prevPa=g('avgPointsAgainst');});});
+      }).catch(function(){});}));
+    /* per-game ranges from the ESPN box scores; if ESPN failed, the snapshot still goes out without them */
+    var ranges=null;
+    if(E){ try{ ranges=buildRanges(E, players, rosteredKeys, etDay(Date.now())); }catch(e){ espnErr=String(e&&e.message||e); } }
+    /* every listed player's games this season, one line each, from the same box scores: [day, minutes, fgm, fga, ftm,
+       fta, tpm, pts, reb, ast, stl, blk, to, tpa], day counted from gamelogMeta.start (tpa is null for a game whose box
+       score couldn't be read again since 3-point attempts were added); and each NBA team's game days. The
+       board uses them for how often each player actually plays (and for checking its own odds against past weeks). */
+    var gamelog=null, gamelogMeta=null, teamGames=null;
+    if(E){ try{
+      var gIdx=nameIndex(E.ath), tDay0=Math.round((Date.parse(etDay(Date.now())+'T12:00:00Z')-Date.parse(E.start+'T12:00:00Z'))/864e5);
+      gamelog={}; Object.keys(players).forEach(function(key){ var p=players[key], mt=matchName(p.name, p.nba, gIdx); if(!mt.id) return;
+        gamelog[key]=(E.g[mt.id]||[]).filter(function(x){return x[0]<=tDay0;}).map(function(x){return [x[0], Math.round(x[12]||0)].concat(x.slice(1,12), [x[13]==null?null:x[13]]);}); });
+      teamGames={}; Object.keys(E.tg||{}).forEach(function(t0){ teamGames[t0]=E.tg[t0].filter(function(d){return d<=tDay0;}).sort(function(a,b){return a-b;}); });
+      gamelogMeta={v:2, start:E.start, through:E.through, cols:['day','min','fgm','fga','ftm','fta','tpm','pts','reb','ast','stl','blk','to','tpa']};
+    }catch(e){ gamelog=null; teamGames=null; gamelogMeta=null; } }
+    /* standings (already on the league page) and every finished week's category results, one matchup page per
+       pairing. A week is kept in this browser once Yahoo's stat corrections are in (two days after it ends), so most
+       runs read no extra pages; the runs just after a week ends read that week's pages (half the number of teams). */
+    var standings=null, results={}, resWarn=[], resStat={pages:0, cached:0, store:'none'};
+    try{ standings=RES.standings(home,lid); }catch(e){}
+    if(!standings) resWarn.push("The standings table wasn't on the league page, so this pull has no standings.");
+    if(wk&&+wk>1){
+      var RK='seasonboard.results.v2.'+lid, rc=null; try{ rc=await kvGet(RK); }catch(e){}
+      if(!rc||rc.season!==season) rc={season:season, weeks:{}};
+      var order=(standings||[]).map(function(r){return r.id;}); tids.forEach(function(i){ if(order.indexOf(i)<0) order.push(i); });
+      var stopRes=null, mism=[];
+      for(var w0=1; w0<+wk && !stopRes; w0++){
+        var have=rc.weeks[w0]; if(have&&have.final){ results[w0]=have; resStat.cached++; continue; }
+        stamp('results, week '+w0+'…');
+        var W0={week:w0, days:[], final:false, teams:{}}, seen={}, bad=null;
+        for(var k0=0; k0<order.length && !bad; k0++){ var id0=order[k0]; if(seen[id0]) continue;
+          try{ var R=RES.week(await get(base+'/matchup?week='+w0+'&mid1='+id0,'results'), lid, season); resStat.pages++;
+            if(R.err) bad=R.err;
+            else if(R.bye) seen[id0]=1;
+            else if(R.week&&R.week!==w0) bad='asked for week '+w0+' but the page shows week '+R.week;
+            else { if(!W0.days.length) W0.days=R.days; if(!W0.cols) W0.cols=R.cols; if(R.mismatch) mism.push(w0);
+              Object.keys(R.teams).forEach(function(i){ seen[i]=1; W0.teams[i]=R.teams[i]; }); seen[id0]=1; }
+          }catch(e){ bad=String(e&&e.message||e); stopRes=bad; }
+        }
+        if(bad){ if(have) results[w0]=have; resWarn.push('Week '+w0+' results '+(have?'are from an earlier run':'are missing')+": "+bad+'.'); continue; }
+        var last=W0.days[W0.days.length-1];
+        W0.final=last ? today0>=isoAdd(last,2) : w0<+wk-1;
+        results[w0]=W0; rc.weeks[w0]=W0;
+      }
+      for(var w1=1; w1<+wk; w1++) if(!results[w1]&&rc.weeks[w1]) results[w1]=rc.weeks[w1];   /* weeks after a failure: what an earlier run kept */
+      if(stopRes) resWarn.push('Stopped reading past weeks (a Yahoo page failed), so any later weeks not kept from an earlier run are missing from this pull; the next run tries again.');
+      if(mism.length) resWarn.push("Week "+mism.filter(function(x,i,a){return a.indexOf(x)===i;}).join(', ')+": a team's score on Yahoo doesn't match the categories marked won, so check those weeks on Yahoo.");
+      if(await kvPut(RK, rc)) resStat.store='indexeddb';
+      else resWarn.push("This browser couldn't keep past weeks' results, so every run reads all of them again (about "+Math.ceil(order.length/2)*(+wk-1)+' Yahoo pages).');
+    }
+    var now=new Date(), today=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
+    var fa=faOrder.map(function(k){var p=players[k];return {name:p.name,nba:p.nba,pos:p.pos,status:p.status,waiver:!!waiver[k]};});
+    var pullWarnings=[];
+    if(badDays.length) pullWarnings.push('ESPN schedule missing for '+badDays.length+' day'+(badDays.length>1?'s':'')+' ('+badDays.slice(0,4).join(', ')+(badDays.length>4?'…':'')+'), so game counts on those days are low.');
+    if(espnErr) pullWarnings.push('ESPN box scores failed ('+espnErr.slice(0,120)+'), so this pull has no per-game ranges, and season and recent stats came from Yahoo\'s pages as before (more Yahoo pages than usual). Everything else is unaffected.');
+    if(yahooFallback.length) pullWarnings.push(yahooFallback.length+' rostered player'+(yahooFallback.length>1?'s':'')+" didn't match an ESPN name, so their season stats come from Yahoo and they have no last 14/30 day stats or ranges: "+yahooFallback.map(function(k){return players[k]?players[k].name:k.split('|')[0];}).slice(0,6).join(', ')+(yahooFallback.length>6?'…':'')+'.');
+    else if(espnStat.failed) pullWarnings.push(espnStat.failed+' ESPN box score fetch'+(espnStat.failed>1?'es':'')+' failed; the next run tries them again.');
+    if(!espnErr&&espnStat.store==='none') pullWarnings.push("This browser couldn't keep the ESPN box scores, so the next run fetches the whole season again (slower, same result).");
+    resWarn.forEach(function(w){pullWarnings.push(w);});
+    schWarn.forEach(function(w){pullWarnings.push(w);});
+    var out=JSON.stringify({kind:'season',v:4,league:league,schedule:schedule,ts:Date.now(),leagueId:lid,me:me,week:{n:wk?+wk:null,days:days},today:today,
+      sources:SOURCES, statOrder:['gp','fgm','fga','ftm','fta','tpm','pts','reb','ast','stl','blk','to'],
+      rosters:rosters,fa:fa,skippedSources:skipped,requests:nreq,yahooPages:ycount,statsFrom:statsFrom,prevFrom:prevFrom,players:players,sched:sched,started:started,opp:opp,teamDef:teamDef,matchup:matchup,
+      schedTbd:SC.tbd, ranges:ranges, espnRun:espnStat, standings:standings, results:results, resultsRun:resStat, gamelog:gamelog, gamelogMeta:gamelogMeta, teamGames:teamGames, pullWarnings:pullWarnings});
+    window.__seasonSnap=out;
+    console.log('Yahoo pages loaded: '+nreq+' ('+Object.keys(ycount).map(function(k){return k+' '+ycount[k];}).join(', ')+'); season and recent stats from '+statsFrom+'; last season from '+prevFrom);
+    console.log('Season snapshot v4:', Object.keys(players).length, 'players,', ranges?(Object.keys(ranges.p).length+' with per-game ranges from '+ranges.games+' ESPN games'):'no ranges', '·', Math.round(out.length/1024)+' KB');
+    if(pullWarnings.length) console.warn(pullWarnings.join('\n'));
+    var b=document.createElement('button');
+    b.textContent='Copy season snapshot ('+Object.keys(rosters).length+' teams · '+Object.keys(players).length+' players'+(ranges?' · ranges for '+Object.keys(ranges.p).length:' · no ranges')+')';
+    b.style.cssText='position:fixed;z-index:2147483647;left:50%;top:18px;transform:translateX(-50%);padding:14px 22px;border:0;border-radius:10px;font:700 15px system-ui;color:#fff;cursor:pointer;box-shadow:0 6px 24px rgba(0,0,0,.35);background:#04564A';
+    b.onclick=function(){
+      var ta=document.createElement('textarea'); ta.value=out; ta.style.cssText='position:fixed;left:-9999px'; document.body.appendChild(ta); ta.select();
+      var ok=false; try{ok=document.execCommand('copy');}catch(e){} ta.remove();
+      var fin=function(){b.remove(); toast('Copied. Paste it on the Season Board.');};
+      if(ok) fin(); else navigator.clipboard.writeText(out).then(fin,function(){b.textContent='Copy blocked. In the Console run: copy(__seasonSnap)'; b.style.background='#9E3C14';});
+    };
+    document.body.appendChild(b);
+    /* git:start. Also write this pull to git: the snapshot and a short summary go into a GitHub repo in one commit.
+       The repo and a GitHub token are kept in this browser (localStorage on Yahoo's site); the first run asks for
+       them in a small panel. If the save fails, everything above still worked; one line says why. */
+    var GIT={repo:'mholmeslinder/season-board-data', dir:'leagues', branch:null}; /* repo is only the first-run default; branch null = the repo's default branch */
+    var gitKey='seasonboard.git', gitStatus=function(msg,bad){var d=document.getElementById('sb-git-note')||document.createElement('div');d.id='sb-git-note';d.textContent=msg;
+      d.style.cssText='position:fixed;z-index:2147483647;left:50%;top:76px;transform:translateX(-50%);max-width:560px;padding:8px 14px;border-radius:8px;font:600 12px system-ui;color:#fff;box-shadow:0 4px 16px rgba(0,0,0,.3);background:'+(bad?'#9E3C14':'#04564A');
+      document.body.appendChild(d); clearTimeout(d._t); d._t=setTimeout(function(){d.remove();},bad?15000:6000); (bad?console.warn:console.log)(msg);};
+    var gitConf=function(){try{return JSON.parse(localStorage.getItem(gitKey)||'null');}catch(e){return null;}};
+    var gitAsk=function(why){return new Promise(function(done){
+      var old=document.getElementById('sb-git-ask'); if(old) old.remove();
+      var c=gitConf()||{}, p=document.createElement('div'); p.id='sb-git-ask';
+      p.style.cssText='position:fixed;z-index:2147483647;right:18px;bottom:18px;width:380px;padding:14px 16px;border-radius:10px;background:#fff;color:#222;font:13px/1.4 system-ui;box-shadow:0 6px 24px rgba(0,0,0,.35)';
+      var t=function(tag,txt,css){var e=document.createElement(tag);if(txt)e.textContent=txt;if(css)e.style.cssText=css;p.appendChild(e);return e;};
+      t('div','Save each pull to GitHub too','font-weight:700;margin-bottom:6px');
+      if(why) t('div',why,'color:#9E3C14;margin-bottom:6px');
+      t('div','Paste a fine-grained GitHub token for this one repo only, with Contents: Read and write. Create it at github.com/settings/personal-access-tokens/new. It stays in this browser only.','margin-bottom:8px');
+      var r=t('input',null,'width:100%;box-sizing:border-box;margin-bottom:6px;padding:6px;border:1px solid #bbb;border-radius:6px'); r.value=c.repo||GIT.repo; r.placeholder='owner/repo';
+      var k=t('input',null,'width:100%;box-sizing:border-box;margin-bottom:8px;padding:6px;border:1px solid #bbb;border-radius:6px'); k.type='password'; k.placeholder='github_pat_…'; k.autocomplete='off';
+      var s=t('button','Save and write this pull','padding:7px 12px;border:0;border-radius:6px;background:#04564A;color:#fff;font-weight:700;cursor:pointer;margin-right:8px');
+      var n=t('button','Not now','padding:7px 12px;border:1px solid #bbb;border-radius:6px;background:#fff;cursor:pointer');
+      s.onclick=function(){var tok=k.value.trim(), rp=r.value.trim(); if(!tok||!/^[\w.-]+\/[\w.-]+$/.test(rp)){k.style.borderColor='#9E3C14';return;}
+        localStorage.setItem(gitKey,JSON.stringify({repo:rp,token:tok})); p.remove(); done(true);};
+      n.onclick=function(){p.remove(); done(false);};
+      document.body.appendChild(p); k.focus();
+    });};
+    /* helpers for the git save: the repo's file layout (one entry per line, sorted keys; the board page writes the same, see dumpsLines) */
+    var sbSort=function(v){ if(Array.isArray(v)) return v.map(sbSort); if(v&&typeof v==='object'){var o={};Object.keys(v).sort().forEach(function(k){o[k]=sbSort(v[k]);});return o;} return v; };
+    var sbJ=function(v){ return JSON.stringify(sbSort(v)); };
+    var sbDumpsLines=function(obj){
+      if(!obj||typeof obj!=='object'||Array.isArray(obj)) return sbJ(obj)+'\n';
+      var out=['{'], keys=Object.keys(obj).sort();
+      keys.forEach(function(k,i){ var v=obj[k], comma=i<keys.length-1?',':'';
+        if(v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length){ out.push('  '+JSON.stringify(k)+': {'); var sub=Object.keys(v).sort();
+          sub.forEach(function(sk,j){ out.push('    '+JSON.stringify(sk)+': '+sbJ(v[sk])+(j<sub.length-1?',':'')); }); out.push('  }'+comma); }
+        else if(Array.isArray(v)&&v.length){ out.push('  '+JSON.stringify(k)+': ['); v.forEach(function(it,j){ out.push('    '+sbJ(it)+(j<v.length-1?',':'')); }); out.push('  ]'+comma); }
+        else out.push('  '+JSON.stringify(k)+': '+sbJ(v)+comma); });
+      out.push('}'); return out.join('\n')+'\n'; };
+    var sbStamp=function(ms){ var p={}; new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(ms||Date.now())).forEach(function(x){p[x.type]=x.value;});
+      return p.year+'-'+p.month+'-'+p.day+' '+p.hour+':'+p.minute+' ET'; };
+    var sbSummary=function(folder,s,stamp){
+      var cell=function(x){return String(x==null?'':x).replace(/\|/g,'/').replace(/\n/g,' ');};
+      var table=function(h,rows){return ['| '+h.join(' | ')+' |','|'+h.map(function(){return ' --- ';}).join('|')+'|'].concat(rows.map(function(r){return '| '+r.map(cell).join(' | ')+' |';}));};
+      var pct=function(m,a){return a?(m/a).toFixed(3).replace(/^0/,''):'';};
+      var name=folder.replace(new RegExp('-'+s.leagueId+'$'),'').replace(/-/g,' ').replace(/\b\w/g,function(c){return c.toUpperCase();});
+      var L=['---','title: '+name+', Season Board pull','updated: '+stamp.slice(0,10),'sources: [Yahoo league pages and ESPN box scores read by the Season Board snippet, pulled '+stamp+']','---','',
+        '# '+name+': '+(s.me||'(your team)'),'','Pulled '+stamp+'. Yahoo league '+s.leagueId+'. Written by the Season Board snippet from `snapshot.json` (the raw pull, in this folder). The board\'s own numbers (win chances, plans, player values) are worked out on the board from that file.',''];
+      var mu=s.matchup||{}, b=mu.banked||{};
+      if(b.me&&b.opp){ var me=b.me, op=b.opp, rows=[], w=0, l=0, t=0;
+        var cats=[['FG%',pct(me.fgm,me.fga),pct(op.fgm,op.fga),me.fga&&op.fga?me.fgm/me.fga-op.fgm/op.fga:0],['FT%',pct(me.ftm,me.fta),pct(op.ftm,op.fta),me.fta&&op.fta?me.ftm/me.fta-op.ftm/op.fta:0]];
+        [['3PM','tpm'],['PTS','pts'],['REB','reb'],['AST','ast'],['STL','stl'],['BLK','blk'],['TO','to']].forEach(function(c){cats.push([c[0],me[c[1]],op[c[1]],c[1]==='to'?(op[c[1]]||0)-(me[c[1]]||0):(me[c[1]]||0)-(op[c[1]]||0)]);});
+        cats.forEach(function(c){var st=c[3]>0?'winning':c[3]<0?'losing':'tied'; if(st==='winning')w++;else if(st==='losing')l++;else t++; rows.push([c[0],c[1],c[2],st]);});
+        L=L.concat(['## This week'+(s.week&&s.week.n?' (week '+s.week.n+')':'')+' vs '+(mu.opp||'?'),'','Banked through '+(mu.through||'?')+': '+w+' won, '+l+' lost, '+t+' tied.',''],table(['Category','Me','Opponent','Now'],rows),['']); }
+      if(mu.next&&mu.next.opp) L.push('Next week'+(mu.next.week?' (week '+mu.next.week+')':'')+' vs '+mu.next.opp+'.','');
+      if((s.standings||[]).length) L=L.concat(['## Standings',''],table(['Rank','Team','W-L-T','Last week'],s.standings.map(function(r){return [r.rank,r.team+(r.team===s.me?' (me)':''),r.w+'-'+r.l+'-'+r.t,r.last?r.last.w+'-'+r.last.l+'-'+r.last.t:''];})),['']);
+      var pw=Object.keys(s.results||{}).sort(function(x,y){return x-y;}).map(function(k){var W=s.results[k], m=null; Object.keys(W.teams||{}).forEach(function(i){if(W.teams[i].team===s.me)m=W.teams[i];}); return m&&[W.week,m.opp,m.w+'-'+m.l+'-'+m.t,Object.keys(m.cats).filter(function(c){return m.cats[c]==='l';}).join(', ')];}).filter(Boolean);
+      if(pw.length) L=L.concat(['## My finished weeks',''],table(['Week','Opponent','W-L-T','Lost'],pw),['']);
+      var ro=(s.rosters||{})[s.me]||[];
+      if(ro.length) L=L.concat(['## My roster',''],table(['Player','Team','Slot','Status'],ro.map(function(r){return [r.name,r.nba,r.slot,r.status];})),['']);
+      if((s.pullWarnings||[]).length) L=L.concat(['## Warnings from the pull',''],s.pullWarnings.map(function(x){return '- '+x;}),['']);
+      return L.join('\n').replace(/\s+$/,'')+'\n'; };
+    var gitSave=async function(snapText){
+      var conf=gitConf(), why=null;
+      for(var attempt=0; attempt<3; attempt++){
+        if(!conf||!conf.token){ if(!(await gitAsk(why))){ gitStatus('Git save skipped (no token). Run again any time to set it up.'); return; } conf=gitConf(); }
+        var api=async function(method,path,body){
+          /* no-store: GitHub lets browsers cache API answers for 60 s, and a cached branch head makes the commit fail */
+          var r=await fetch('https://api.github.com/repos/'+conf.repo+path,{method:method,cache:'no-store',headers:{'Authorization':'Bearer '+conf.token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},body:body?JSON.stringify(body):undefined});
+          var j=null; try{j=await r.json();}catch(e){}
+          if(!r.ok){var e=new Error('GitHub '+r.status+' on '+method+' '+(path.split('?')[0]||'the repo')+(j&&j.message?': '+j.message:'')); e.status=r.status; e.path=path; throw e;}
+          return j;};
+        try{
+          var repo=await api('GET',''), branch=GIT.branch||repo.default_branch;
+          if(repo.permissions&&!repo.permissions.push) throw Object.assign(new Error("the token can read "+conf.repo+" but can't write to it (needs Contents: Read and write)"),{status:403});
+          /* this league's folder: the one whose name ends in -<league id>, else league-<id> */
+          var folder='league-'+lid;
+          try{ var ls=await api('GET','/contents/'+GIT.dir+'?ref='+encodeURIComponent(branch));
+            (ls||[]).forEach(function(f){ if(f.type==='dir'&&new RegExp('-'+lid+'$').test(f.name)) folder=f.name; }); }catch(e){ if(e.status!==404) throw e; }
+          var snap=JSON.parse(snapText), stamp=sbStamp(snap.ts), base=GIT.dir+'/'+folder+'/';
+          var files=[{path:base+'snapshot.json',content:sbDumpsLines(snap)},{path:base+'summary.md',content:sbSummary(folder,snap,stamp)}];
+          var msg='fantasy: Season Board pull, '+folder+', '+stamp+'\n\nAgent: Season Board snippet\nAgent-Context: Season Board pull into '+GIT.dir+'\nSource: Yahoo league pages and ESPN box scores read by the Season Board snippet, pulled '+stamp+'\n';
+          for(var tries=0;;tries++){
+            var ref=await api('GET','/git/ref/heads/'+branch), head=ref.object.sha, hc=await api('GET','/git/commits/'+head);
+            var tree=await api('POST','/git/trees',{base_tree:hc.tree.sha,tree:files.map(function(f){return {path:f.path,mode:'100644',type:'blob',content:f.content};})});
+            var cm=await api('POST','/git/commits',{message:msg,tree:tree.sha,parents:[head]});
+            try{ await api('PATCH','/git/refs/heads/'+branch,{sha:cm.sha}); break; }catch(e){ if(e.status!==422||tries>=4) throw e; await new Promise(function(r){setTimeout(r,1000*(tries+1));}); }
+          }
+          gitStatus('Saved to git: '+conf.repo+' '+base+' ('+cm.sha.slice(0,7)+')'); return cm.sha;
+        }catch(e){
+          if(e.status===401||(e.status===403&&!/rate limit/i.test(e.message))||(e.status===404&&e.path==='')){
+            why='GitHub didn\'t accept the saved token for '+conf.repo+' ('+e.message+'). Paste a new one, or check the repo name.'; localStorage.removeItem(gitKey); conf=null; continue; }
+          gitStatus('Git save failed: '+(e&&e.message||e)+'. The pull itself worked; paste it on the board as usual.',1); return;
+        }
+      }
+    };
+    gitSave(out);
+    /* git:end */
+  }catch(e){ toast('Failed: '+e.message,1); console.error(e); }
+})();
+
+</script>
+<script type="text/plain" id="seasonsrcold">
 (async function(){
   /* Season Board: season snapshot v4. Run in DevTools on any page of your Yahoo league.
      From Yahoo's own pages: every roster's slots and injury tags, the top free agents and waivers, this week's
@@ -1443,359 +2125,6 @@ table.needs tr.picked td.nm{font-weight:600}
 })();
 
 </script>
-<script type="text/plain" id="seasonsrcold">
-(async function(){
-  /* Season Board: season snapshot v4. Run in DevTools on any page of your Yahoo league.
-     From Yahoo's own pages (the same pulls as v2): every roster's slots and injury tags, the top free agents and
-     waivers, this week's matchup and banked stats, next week's opponent, and player stats in every view
-     (rest-of-season projection, season, last 7/14/30 days, last season).
-     From ESPN (public, no sign-in): the NBA schedule, and this season's box scores, which stay in this browser.
-     The box scores are only used here to work out each player's single-game range per category; only those
-     few numbers go into the paste. Nothing here depends on the Yahoo API.
-     Finishes with a button: click it, then paste (Cmd+V) on the Season Board. */
-  var toast=function(msg,bad){var d=document.createElement('div');d.textContent=msg;
-    d.style.cssText='position:fixed;z-index:2147483647;left:50%;top:18px;transform:translateX(-50%);padding:10px 16px;border-radius:8px;font:600 13px system-ui;color:#fff;box-shadow:0 4px 16px rgba(0,0,0,.3);background:'+(bad?'#9E3C14':'#04564A');
-    document.body.appendChild(d);setTimeout(function(){d.remove();},4000);};
-  var m=location.pathname.match(/\/nba\/(\d+)/); if(!m){toast('Open a page in your Yahoo league first',1);return;}
-  var lid=m[1], base='/nba/'+lid;
-  var nreq=0, sleep=function(ms){return new Promise(function(r){setTimeout(r,ms);});};
-  var get=async function(u){nreq++; var r=await fetch(u,{credentials:'include'}); var t=await r.text();
-    if(!r.ok||/Request denied/i.test(t.slice(0,3000))) throw new Error('Yahoo is rate-limiting this browser ("Request denied"). Stop and wait 30-60 min before running again.');
-    return new DOMParser().parseFromString(t,'text/html');};
-  var STAT=/^(O|Q|GTD|DTD|INJ|NA|P|SUSP)$/;
-  var num=function(s){s=String(s||'').replace(/,/g,'').trim(); if(!s||s==='-')return null; var v=parseFloat(s); return isNaN(v)?null:v;};
-  var pair=function(s){var p=String(s||'').replace(/,/g,'').split('/'); return [num(p[0]),num(p[1])];};
-  var stamp=function(){toast('Season snippet: '+[].slice.call(arguments).join(' '));};
-  var isoAdd=function(iso,n){var d=new Date(iso+'T12:00:00Z'); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10);};
-  var etDay=function(t){return new Date(t).toLocaleDateString('en-CA',{timeZone:'America/New_York'});};
-
-  /*CORE>  pure functions, no page or network access (the tests run this block on its own) */
-  var T={GS:'GSW',NO:'NOP',NY:'NYK',SA:'SAS',UTAH:'UTA',WSH:'WAS'};
-  var NBA30=['ATL','BOS','BKN','CHA','CHI','CLE','DAL','DEN','DET','GSW','HOU','IND','LAC','LAL','MEM','MIA','MIL','MIN','NOP','NYK','OKC','ORL','PHI','PHX','POR','SAC','SAS','TOR','UTA','WAS'];
-  var DEAD=/^STATUS_(POSTPONED|CANCELED|CANCELLED|SUSPENDED|FORFEIT)$/;
-  var abOf=function(co){var a=((co||{}).team||{}).abbreviation||''; return T[a]||a;};
-  var cupFinal=function(ev){var n=(((ev.competitions||[])[0]||{}).notes||[]).map(function(x){return x.headline||'';}).join(' ');
-    return /cup/i.test(n)&&/championship|final\b/i.test(n);};
-  /* NBA schedule from ESPN scoreboard events. Each game counts once, on its US Eastern date. Postponed or cancelled
-     games, the NBA Cup final (not a regular-season game) and games whose teams aren't set yet (Cup knockout
-     placeholders) are left out; the last kind is listed in tbd so the board can say so. */
-  var schedFrom=function(events){
-    var seen={}, sched={}, started={}, opp={}, tbd=[];
-    events.forEach(function(ev){
-      if(!ev||seen[ev.id])return; seen[ev.id]=1;
-      var st=(ev.status||{}).type||{}, cs=((ev.competitions||[])[0]||{}).competitors||[];
-      if(DEAD.test(st.name||'')||cupFinal(ev))return;
-      var d=ev.date?etDay(ev.date):ev._day, ab=cs.map(abOf);
-      if(cs.length!==2||ab.some(function(a){return NBA30.indexOf(a)<0;})){ tbd.push({d:d, teams:ab.filter(function(a){return NBA30.indexOf(a)>=0;})}); return; }
-      cs.forEach(function(co,ix){var a=ab[ix];
-        (sched[a]=sched[a]||[]).push(d); if(st.state&&st.state!=='pre')(started[a]=started[a]||[]).push(d);
-        (opp[a]=opp[a]||[]).push({d:d,o:ab[1-ix],h:co.homeAway==='home'?1:0});});
-    });
-    Object.keys(sched).forEach(function(k){sched[k].sort(); opp[k].sort(function(x,y){return x.d<y.d?-1:x.d>y.d?1:0;});});
-    return {sched:sched, started:started, opp:opp, tbd:tbd};
-  };
-  /* one ESPN box score -> rows [athleteId, fgm, fga, ftm, fta, tpm, pts, reb, ast, stl, blk, to, min] */
-  var parseBox=function(j){
-    var rows=[], ath={};
-    ((j.boxscore||{}).players||[]).forEach(function(tm){
-      var ab=T[tm.team.abbreviation]||tm.team.abbreviation, st=(tm.statistics||[])[0]; if(!st)return;
-      var K=st.keys||[], N=st.names||st.labels||[];
-      var ix=function(k,n){var i=K.indexOf(k); return i>=0?i:N.indexOf(n);};
-      var I={min:ix('minutes','MIN'),pts:ix('points','PTS'),fg:ix('fieldGoalsMade-fieldGoalsAttempted','FG'),tp:ix('threePointFieldGoalsMade-threePointFieldGoalsAttempted','3PT'),
-        ft:ix('freeThrowsMade-freeThrowsAttempted','FT'),reb:ix('rebounds','REB'),ast:ix('assists','AST'),stl:ix('steals','STL'),blk:ix('blocks','BLK'),to:ix('turnovers','TO')};
-      var bad=Object.keys(I).filter(function(k){return I[k]<0;}); if(bad.length) throw new Error('ESPN box score format changed (no '+bad.join(', ')+')');
-      (st.athletes||[]).forEach(function(a){
-        if(a.didNotPlay||!a.stats||!a.stats.length||!a.athlete)return;
-        var s=a.stats, n1=function(i){return parseFloat(s[i])||0;}, pr=function(i){var p=String(s[i]||'0-0').split('-'); return [+p[0]||0,+p[1]||0];};
-        var fg=pr(I.fg), tp=pr(I.tp), ft=pr(I.ft), mn=n1(I.min);
-        var r=[String(a.athlete.id),fg[0],fg[1],ft[0],ft[1],tp[0],n1(I.pts),n1(I.reb),n1(I.ast),n1(I.stl),n1(I.blk),n1(I.to),mn];
-        if(!(mn>0||r.slice(1,12).some(function(x){return x>0;})))return;
-        rows.push(r); ath[r[0]]=[a.athlete.displayName,ab];
-      });
-    });
-    return {rows:rows, ath:ath};
-  };
-  /* Yahoo names to ESPN ids: by name, team breaks ties, Yahoo's "N. Last" form by initial */
-  var NFOLD={'ł':'l','ø':'o','đ':'d','ð':'d','þ':'th','ß':'ss','æ':'ae','œ':'oe','ı':'i'};
-  var normName=function(s){
-    s=String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
-    s=s.replace(/[łøđðþßæœı]/g,function(c){return NFOLD[c];});
-    s=s.replace(/[.'’`]/g,'').replace(/[-‐]/g,' ').replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
-    return s.replace(/\s+(jr|sr|ii|iii|iv|v)$/,'');
-  };
-  var nameIndex=function(ath){var byName={}, byLast={};
-    Object.keys(ath||{}).forEach(function(id){var nm=ath[id][0], tm=ath[id][1], p={id:id,name:nm,team:T[tm]||tm}, n=normName(nm), l=n.split(' ').slice(1).join(' ');
-      (byName[n]=byName[n]||[]).push(p); (byLast[l]=byLast[l]||[]).push(p);});
-    return {byName:byName, byLast:byLast};};
-  var matchName=function(yName, yTeam, idx){
-    yTeam=T[yTeam]||yTeam; var n=normName(yName), c=idx.byName[n]||[];
-    if(c.length===1) return {id:c[0].id, how:'name'};
-    if(c.length>1){var t=c.filter(function(p){return p.team===yTeam;}); return t.length===1?{id:t[0].id,how:'name+team'}:{id:null,how:'ambiguous'};}
-    var mm=n.match(/^([a-z]) (.+)$/);
-    if(mm){ c=(idx.byLast[mm[2]]||[]).filter(function(p){return normName(p.name)[0]===mm[1];});
-      if(c.length>1) c=c.filter(function(p){return p.team===yTeam;});
-      if(c.length===1) return {id:c[0].id, how:'initial'}; }
-    return {id:null, how:'miss'};
-  };
-  /* per-game ranges, computed here so no box score leaves this browser.
-     For each window, one array of whole numbers: [games, then for each of RSTAT the 1-in-10, 1-in-4, middle,
-     3-in-4 and 9-in-10 single-game values, then for each of RRATIO the games with an attempt and the same five
-     values in thousandths]. Values are real single games (nearest rank), so counts stay whole. */
-  var RSTAT=['fgm','fga','ftm','fta','tpm','pts','reb','ast','stl','blk','to'], RRATIO=[['fgm','fga'],['ftm','fta']], QS=[.1,.25,.5,.75,.9];
-  var qset=function(xs){xs.sort(function(a,b){return a-b;}); var n=xs.length;
-    return QS.map(function(p){return xs[Math.min(n-1,Math.max(0,Math.ceil(p*n)-1))];});};
-  var summarize=function(gl){
-    var out=[gl.length];
-    RSTAT.forEach(function(k,i){ out.push.apply(out, qset(gl.map(function(g){return Math.round(g[i+1]||0);}))); });
-    RRATIO.forEach(function(nd){ var a=RSTAT.indexOf(nd[0])+1, b=RSTAT.indexOf(nd[1])+1;
-      var xs=gl.filter(function(g){return (g[b]||0)>0;}).map(function(g){return Math.round(1000*g[a]/g[b]);});
-      out.push(xs.length); out.push.apply(out, xs.length?qset(xs):[0,0,0,0,0]); });
-    return out;
-  };
-  var RWIN={season:null, l30:30};
-  var buildRanges=function(E, players, rostered, today){
-    var idx=nameIndex(E.ath), s0=Date.parse(E.start+'T12:00:00Z'), tDay=Math.round((Date.parse(today+'T12:00:00Z')-s0)/864e5);
-    var R={v:1, start:E.start, through:E.through, games:E.games, today:today, stats:RSTAT, ratios:RRATIO.map(function(x){return x.join('/');}),
-      windows:RWIN, p:{}, matched:0, ambiguous:[], missed:[]};
-    Object.keys(players).forEach(function(key){
-      var p=players[key], mt=matchName(p.name, p.nba, idx);
-      if(!mt.id){ if(rostered[key]) (mt.how==='ambiguous'?R.ambiguous:R.missed).push(p.name+' ('+p.nba+')'); return; }
-      R.matched++;
-      var gl=(E.g[mt.id]||[]).filter(function(g){return g[0]<=tDay;}), r={};
-      Object.keys(RWIN).forEach(function(w){ var d=RWIN[w], gs=d?gl.filter(function(g){return g[0]>tDay-d;}):gl; if(gs.length) r[w]=summarize(gs); });
-      if(Object.keys(r).length) R.p[key]=r;
-    });
-    return R;
-  };
-  /*<CORE*/
-
-  /* ---------- ESPN box scores, kept in this browser (IndexedDB, else localStorage) ---------- */
-  var ESPN='https://site.api.espn.com/apis/site/v2/sports/basketball/nba/', CK='seasonboard.espn.v1';
-  var espnStat={days:0, fetched:0, cached:0, failed:0, store:'none'};
-  var pool=async function(items, n, fn){var i=0; await Promise.all(Array.from({length:n},async function(){while(i<items.length){var x=items[i++]; await fn(x);}}));};
-  var idbP=null, idb=function(){ if(!idbP) idbP=new Promise(function(res){ try{ var r=indexedDB.open('seasonboard',1);
-      r.onupgradeneeded=function(){r.result.createObjectStore('kv');}; r.onsuccess=function(){res(r.result);}; r.onerror=r.onblocked=function(){res(null);};
-    }catch(e){res(null);} }); return idbP; };
-  var kvGet=async function(k){var db=await idb(); if(!db)return null; return new Promise(function(res){ try{ var q=db.transaction('kv').objectStore('kv').get(k);
-    q.onsuccess=function(){res(q.result||null);}; q.onerror=function(){res(null);}; }catch(e){res(null);} });};
-  var kvPut=async function(k,v){var db=await idb(); if(!db)return false; return new Promise(function(res){ try{ var tx=db.transaction('kv','readwrite'); tx.objectStore('kv').put(v,k);
-    tx.oncomplete=function(){res(true);}; tx.onerror=tx.onabort=function(){res(false);}; }catch(e){res(false);} });};
-  var espnPull=async function(){
-    var cache=await kvGet(CK);
-    if(!cache){ try{ cache=JSON.parse(localStorage.getItem(CK)||'null'); }catch(e){} }   /* an older run kept it in localStorage */
-    var sb0=await (await fetch(ESPN+'scoreboard')).json(), lg=(sb0.leagues||[])[0]||{}, year=(lg.season||{}).year;
-    if(!cache||cache.year!==year) cache={year:year, days:{}, games:{}, ath:{}};
-    var today=etDay(Date.now()), recent=isoAdd(today,-2);
-    var cal=(lg.calendar||[]).map(function(x){return String(x&&x.startDate||x).slice(0,10);}).filter(function(d){return /^\d{4}-\d\d-\d\d$/.test(d)&&d<=today;});
-    if(!cal.length){ for(var d0=(lg.calendarStartDate||'').slice(0,10)||isoAdd(today,-60); d0<=today; d0=isoAdd(d0,1)) cal.push(d0); }
-    var todo=cal.filter(function(d){return !cache.days[d]||d>=recent;});
-    var games=[], dayEv={}, dayOk={};
-    await pool(todo, 6, async function(d){
-      try{ var j=await (await fetch(ESPN+'scoreboard?dates='+d.replace(/-/g,''))).json(), done=true; dayEv[d]=[];
-        (j.events||[]).forEach(function(ev){
-          if(((ev.season||{}).type)!==2) return;   /* regular season only, like Yahoo */
-          if(cupFinal(ev)) return;                  /* the NBA Cup final doesn't count in season stats */
-          var st=(ev.status||{}).type||{};
-          if(DEAD.test(st.name||'')) return;
-          if(st.state!=='post'){ done=false; return; }
-          dayEv[d].push(ev.id);
-          if(!cache.games[ev.id]||d>=recent) games.push({id:ev.id, d:d}); });
-        dayOk[d]=done;
-      }catch(e){ espnStat.failed++; }
-      if(++espnStat.days%15===0) stamp('ESPN days '+espnStat.days+'/'+todo.length);
-    });
-    var left=games.length;
-    await pool(games, 6, async function(g){
-      try{ var j=await (await fetch(ESPN+'summary?event='+g.id)).json(), b=parseBox(j);
-        if(b.rows.length){ cache.games[g.id]={d:g.d, r:b.rows}; Object.assign(cache.ath, b.ath); espnStat.fetched++; } else espnStat.failed++;
-      }catch(e){ espnStat.failed++; if(/format changed/.test(e.message)) throw e; }
-      if(--left%25===0&&left>0) stamp('ESPN box scores, '+left+' to go');
-    });
-    Object.keys(dayOk).forEach(function(d){ cache.days[d]=dayOk[d]&&d<recent&&dayEv[d].every(function(id){return !!cache.games[id];}); });
-    if(await kvPut(CK, cache)){ espnStat.store='indexeddb'; try{localStorage.removeItem(CK);}catch(e){} }
-    else { try{ localStorage.setItem(CK, JSON.stringify(cache)); espnStat.store='localstorage'; }catch(e){ espnStat.store='none'; } }
-    var ids=Object.keys(cache.games).sort(function(a,b){return cache.games[a].d<cache.games[b].d?-1:cache.games[a].d>cache.games[b].d?1:0;});
-    var start=ids.length?cache.games[ids[0]].d:today, through=ids.length?cache.games[ids[ids.length-1]].d:null, s0=Date.parse(start+'T12:00:00Z');
-    var g={}, ath={}, tg={};
-    ids.forEach(function(id){var G=cache.games[id], dd=Math.round((Date.parse(G.d+'T12:00:00Z')-s0)/864e5), tc={};
-      G.r.forEach(function(r){(g[r[0]]=g[r[0]]||[]).push([dd].concat(r.slice(1))); if(cache.ath[r[0]]){ ath[r[0]]=cache.ath[r[0]]; var t0=cache.ath[r[0]][1]; tc[t0]=(tc[t0]||0)+1; }});
-      /* the two teams in this game: the two most common teams among its players (a player traded since counts for his new team) */
-      Object.keys(tc).sort(function(a,b){return tc[b]-tc[a];}).slice(0,2).forEach(function(t0){ if(tc[t0]>=3) (tg[t0]=tg[t0]||[]).push(dd); });});
-    espnStat.cached=ids.length-espnStat.fetched;
-    return {season:year, start:start, through:through, games:ids.length, ath:ath, g:g, tg:tg};
-  };
-
-  try{
-    stamp('reading league…');
-    var espnP=espnPull().catch(function(e){return {error:String(e&&e.message||e)};});   /* ESPN runs alongside the Yahoo pages */
-    var home=await get(base);
-    var my=[].slice.call(home.querySelectorAll('a')).find(function(a){return /My Team/.test(a.textContent)&&new RegExp('/nba/'+lid+'/\\d+').test(a.getAttribute('href')||'');});
-    var myId=my?(my.getAttribute('href').match(/\/(\d+)\/?$/)||[])[1]:null;
-    var mu=await get(base+'/matchup'); var mt=mu.body.innerText.replace(/\s+/g,' ');
-    var wk=(mt.match(/Week (\d+)/)||[])[1]; var yr=new Date().getFullYear(), days=[];
-    (mt.slice(Math.max(0,mt.search(/Live Totals/))).match(/(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{1,2})\/(\d{1,2})/g)||[]).forEach(function(s){
-      var p=s.split(' ')[1].split('/'), mo=+p[0], da=+p[1], y=(mo<7&&new Date().getMonth()>=8)?yr+1:yr;
-      var iso=y+'-'+String(mo).padStart(2,'0')+'-'+String(da).padStart(2,'0'); if(days.indexOf(iso)<0)days.push(iso);});
-
-    /* rosters: slots + tags */
-    var rosters={}, me=null, misses=0, oppId=null, teamById={};
-    for(var t=1;t<=20;t++){
-      await sleep(200); var d=await get(base+'/'+t); var title=d.title.split('|')[0].trim(); if(!/ - /.test(title)){ if(++misses>2)break; continue; }
-      var team=title.replace(/^.*? - /,''), list=[];
-      [].slice.call(d.querySelectorAll('table tbody tr')).forEach(function(tr){
-        var a=tr.querySelector('a.name'); if(!a)return; var cell=a.closest('td')||tr, txt=cell.innerText.replace(/\s+/g,' ');
-        var tp=txt.match(/([A-Z]{2,4}) - ([A-Z,]+)/);
-        var st=[].slice.call(cell.querySelectorAll('abbr,span')).map(function(e){return e.textContent.trim();}).find(function(x){return STAT.test(x);})||'';
-        list.push({name:a.textContent.trim(),nba:tp?tp[1]:'',pos:tp?tp[2]:'',slot:((tr.querySelector('td')||{}).innerText||'').trim(),status:st});});
-      if(list.length){rosters[team]=list; teamById[t]=team; if(String(t)===String(myId)){me=team;
-        var vm=[].slice.call(d.querySelectorAll('a')).map(function(a){return a.getAttribute('href')||'';}).find(function(h){return /mid2=\d+/.test(h);});
-        if(vm) oppId=(vm.match(/mid2=(\d+)/)||[])[1];}}
-    }
-
-    /* this week's banked stats for me and my opponent: daily team pages, active slots only */
-    var now0=new Date(), today0=now0.getFullYear()+'-'+String(now0.getMonth()+1).padStart(2,'0')+'-'+String(now0.getDate()).padStart(2,'0');
-    var matchup=null;
-    if(myId&&oppId&&teamById[oppId]){
-      stamp('matchup…');
-      var KEYS=['fgm','fga','ftm','fta','tpm','pts','reb','ast','stl','blk','to'];
-      var bankFor=async function(id){var tot={}; KEYS.forEach(function(k){tot[k]=0;});
-        await Promise.all(days.filter(function(x){return x<=today0;}).map(async function(iso){
-          var dd=await get(base+'/'+id+'?stat1=S&stat2=D&date='+iso), tbl=[].slice.call(dd.querySelectorAll('table')).find(function(t){return /FGM\/A/.test(t.innerText||t.textContent);}); if(!tbl)return;
-          var hr=[].slice.call(tbl.querySelectorAll('thead tr')).pop(), H=[].slice.call(hr.children).map(function(th){return th.textContent.replace(/\s+/g,' ').trim();});
-          var ix=function(n){return H.indexOf(n);};
-          [].slice.call(tbl.querySelectorAll('tbody tr')).forEach(function(tr){var c=[].slice.call(tr.children).map(function(td){return td.textContent.replace(/\s+/g,' ').trim();});
-            if(/^(BN|IL|IL\+)$/.test(c[0])||!tr.querySelector('a.name'))return;
-            var cx=function(n){var i=ix(n); return i<0?null:c[c.length-(H.length-i)];};
-            var fg=pair(cx('FGM/A*')), ft=pair(cx('FTM/A*'));
-            var v={fgm:fg[0],fga:fg[1],ftm:ft[0],fta:ft[1],tpm:num(cx('3PTM')),pts:num(cx('PTS')),reb:num(cx('REB')),ast:num(cx('AST')),stl:num(cx('ST')),blk:num(cx('BLK')),to:num(cx('TO'))};
-            KEYS.forEach(function(k){tot[k]+=v[k]||0;});});
-        })); return tot;};
-      var bk=await Promise.all([bankFor(myId),bankFor(oppId)]);
-      matchup={opp:teamById[oppId], oppId:oppId, banked:{me:bk[0],opp:bk[1]}, through:today0};
-    }
-    /* next week's opponent and dates */
-    if(myId&&wk){ try{
-      var nd=await get(base+'/'+myId+'?week='+(+wk+1));
-      var hs=[].slice.call(nd.querySelectorAll('a')).map(function(a){return a.getAttribute('href')||'';});
-      var nx=hs.map(function(h){return (h.match(/mid2=(\d+)/)||[])[1];}).find(Boolean);
-      var nm=await get(base+'/matchup?week='+(+wk+1)+'&mid1='+myId);
-      var nds=[]; [].slice.call(nm.querySelectorAll('a')).forEach(function(a){var m2=(a.getAttribute('href')||'').match(/date=(\d{4}-\d{2}-\d{2})/); if(m2&&nds.indexOf(m2[1])<0)nds.push(m2[1]);});
-      if(nx&&teamById[nx]){ matchup=matchup||{}; matchup.next={opp:teamById[nx], oppId:nx, week:+wk+1, days:nds.sort()}; }
-    }catch(e){} }
-
-    /* player stats in every view, for taken players (T) and free agents (A) */
-    var season=(new Date().getMonth()>=8?yr:yr-1);
-    var SOURCES={proj:'S_PSR', season:'S_AS_'+season, l7:'S_AL7', l14:'S_AL14', l30:'S_AL30', prev:'S_AS_'+(season-1)};
-    var TOTALS={proj:true};      // projection view is rest-of-season totals; the others are already per game
-    var players={}, faOrder=[];
-    var parsePage=function(d, src, isFA){
-      var tbl=d.querySelector('table'); if(!tbl)return 0;
-      var hr=[].slice.call(tbl.querySelectorAll('thead tr')).pop(); if(!hr)return 0;
-      var H=[].slice.call(hr.children).map(function(th){return th.innerText.replace(/\s+/g,' ').trim();});
-      var ix=function(n){return H.indexOf(n);};
-      var I={gp:ix('GP*'),fg:ix('FGM/A*'),ft:ix('FTM/A*'),tpm:ix('3PTM'),pts:ix('PTS'),reb:ix('REB'),ast:ix('AST'),stl:ix('ST'),blk:ix('BLK'),to:ix('TO'),rk:ix('Current')};
-      var n=0;
-      [].slice.call(tbl.querySelectorAll('tbody tr')).forEach(function(tr){
-        var a=tr.querySelector('a.name'); if(!a)return; var c=[].slice.call(tr.children).map(function(td){return td.innerText.replace(/\s+/g,' ').trim();});
-        var cell=a.closest('td'), txt=cell.innerText.replace(/\s+/g,' '), tp=txt.match(/([A-Z]{2,4}) - ([A-Z,]+)/);
-        var name=a.textContent.trim(), nba=tp?tp[1]:'', key=name+'|'+nba;
-        var st=[].slice.call(cell.querySelectorAll('abbr,span')).map(function(e){return e.textContent.trim();}).find(function(x){return STAT.test(x);})||'';
-        var p=players[key]||(players[key]={name:name,nba:nba,pos:tp?tp[2]:'',status:st,rank:null,s:{}});
-        if(st)p.status=st; if(src==='proj'&&I.rk>=0)p.rank=num(c[I.rk]);
-        var gp=num(c[I.gp]), fg=pair(c[I.fg]), ft=pair(c[I.ft]);
-        var v=[gp,fg[0],fg[1],ft[0],ft[1],num(c[I.tpm]),num(c[I.pts]),num(c[I.reb]),num(c[I.ast]),num(c[I.stl]),num(c[I.blk]),num(c[I.to])];
-        if(gp && v.slice(1).some(function(x){return x!=null;})){
-          if(TOTALS[src]) v=[gp].concat(v.slice(1).map(function(x){return x==null?null:+(x/gp).toFixed(3);}));
-          p.s[src]=v;
-        }
-        if(isFA&&src==='proj'&&faOrder.indexOf(key)<0)faOrder.push(key);
-        n++;
-      });
-      return n;
-    };
-    /* gentle on Yahoo: only as many taken-player pages as there are rostered players, skip views with no games yet,
-       2 requests at a time with a pause between */
-    var nRost=Object.keys(rosters).reduce(function(a,t){return a+rosters[t].length;},0)||300;
-    var tPages=Math.ceil(nRost/25), aPages=8;
-    var pageUrl=function(src,st,c){return base+'/players?status='+st+'&pos=P&stat1='+SOURCES[src]+'&sort=OR&sdir=1&count='+c;};
-    var hasGames=function(src){return Object.keys(players).some(function(k){var v=players[k].s[src]; return v&&v[0]>0;});};
-    var jobs=[], skipped=[];
-    for(var si=0, srcs=Object.keys(SOURCES); si<srcs.length; si++){
-      var src=srcs[si];
-      if(src!=='proj'){ parsePage(await get(pageUrl(src,'T',0)),src,false); await sleep(300);
-        if(!hasGames(src)){ skipped.push(src); continue; } }
-      for(var c=0;c<aPages*25;c+=25) jobs.push({src:src,st:'A',c:c});
-      for(var c2=(src==='proj'?0:25);c2<tPages*25;c2+=25) jobs.push({src:src,st:'T',c:c2});
-    }
-    var done=0, stop={};
-    var run=async function(j){
-      var key=j.src+j.st; if(stop[key]!=null && j.c>stop[key])return;
-      var d=await get(pageUrl(j.src,j.st,j.c));
-      var n=parsePage(d,j.src,j.st==='A'); if(n<25) stop[key]=Math.min(stop[key]==null?1e9:stop[key],j.c);
-      if(++done%10===0) stamp('Yahoo stats '+done+'/'+jobs.length);
-    };
-    for(var i=0;i<jobs.length;i++){ await run(jobs[i]); await sleep(500); }  /* one request at a time, gentle on Yahoo */
-    /* waiver-wire players (status W) — available but not instantly addable */
-    var waiver={};
-    for(var wc=0;wc<200;wc+=25){
-      var wd=await get(base+'/players?status=W&pos=P&stat1=S_PSR&sort=OR&sdir=1&count='+wc), wn=0;
-      [].slice.call(wd.querySelectorAll('table tbody tr')).forEach(function(tr){var a=tr.querySelector('a.name'); if(!a)return;
-        var tp=(a.closest('td').innerText.replace(/\s+/g,' ').match(/([A-Z]{2,4}) - /)||[])[1]||''; waiver[a.textContent.trim()+'|'+tp]=1; wn++;});
-      if(wn<25)break;
-    }
-
-    /* NBA schedule (ESPN) with game state, so tipped games can be excluded. 35 days covers a two-week matchup
-       plus a two-week next matchup. A day that fails is retried once, and a day still missing is reported. */
-    stamp('schedule…');
-    var first=days[0]||etDay(Date.now()), evs=[], badDays=[];
-    var dayList=Array.from({length:35},function(_,k){return isoAdd(first,k);});
-    var getDay=function(iso){return fetch(ESPN+'scoreboard?dates='+iso.replace(/-/g,'')).then(function(r){if(!r.ok)throw new Error(r.status); return r.json();})
-      .then(function(j){(j.events||[]).forEach(function(ev){ev._day=iso; evs.push(ev);}); return true;});};
-    await pool(dayList, 6, async function(iso){ try{ await getDay(iso); }catch(e){ try{ await sleep(800); await getDay(iso); }catch(e2){ badDays.push(iso); } } });
-    var SC=schedFrom(evs), sched=SC.sched, started=SC.started, opp=SC.opp, teamDef={};
-    /* opponent defense: points allowed per game, this season and last (ESPN standings) */
-    await Promise.all([season+1, season].map(function(yy,ix){
-      return fetch('https://site.api.espn.com/apis/v2/sports/basketball/nba/standings?season='+yy).then(function(r){return r.json();}).then(function(j){
-        (j.children||[]).forEach(function(c){c.standings.entries.forEach(function(e){
-          var g=function(n){return ((e.stats.find(function(s){return s.name===n;})||{}).value)||0;};
-          var ab=T[e.team.abbreviation]||e.team.abbreviation, t=teamDef[ab]=teamDef[ab]||{};
-          if(ix===0){t.pa=g('avgPointsAgainst'); t.gp=g('wins')+g('losses');} else t.prevPa=g('avgPointsAgainst');});});
-      }).catch(function(){});}));
-    /* per-game ranges from the ESPN box scores; if ESPN failed, the snapshot still goes out without them */
-    stamp('finishing ESPN box scores…');
-    var ranges=null, espnErr=null;
-    try{ var E=await espnP; if(E&&E.error) espnErr=E.error;
-      else { var rostered={}; Object.keys(rosters).forEach(function(t){rosters[t].forEach(function(r){rostered[r.name+'|'+r.nba]=1;});});
-        ranges=buildRanges(E, players, rostered, etDay(Date.now())); } }
-    catch(e){ espnErr=String(e&&e.message||e); }
-    var now=new Date(), today=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
-    var fa=faOrder.map(function(k){var p=players[k];return {name:p.name,nba:p.nba,pos:p.pos,status:p.status,waiver:!!waiver[k]};});
-    var pullWarnings=[];
-    if(badDays.length) pullWarnings.push('ESPN schedule missing for '+badDays.length+' day'+(badDays.length>1?'s':'')+' ('+badDays.slice(0,4).join(', ')+(badDays.length>4?'…':'')+'), so game counts on those days are low.');
-    if(espnErr) pullWarnings.push('ESPN box scores failed ('+espnErr.slice(0,120)+'), so this pull has no per-game ranges. Everything else is unaffected.');
-    else if(espnStat.failed) pullWarnings.push(espnStat.failed+' ESPN box score fetch'+(espnStat.failed>1?'es':'')+' failed; the next run tries them again.');
-    if(!espnErr&&espnStat.store==='none') pullWarnings.push("This browser couldn't keep the ESPN box scores, so the next run fetches the whole season again (slower, same result).");
-    var out=JSON.stringify({kind:'season',v:4,ts:Date.now(),leagueId:lid,me:me,week:{n:wk?+wk:null,days:days},today:today,
-      sources:SOURCES, statOrder:['gp','fgm','fga','ftm','fta','tpm','pts','reb','ast','stl','blk','to'],
-      rosters:rosters,fa:fa,skippedSources:skipped,requests:nreq,players:players,sched:sched,started:started,opp:opp,teamDef:teamDef,matchup:matchup,
-      schedTbd:SC.tbd, ranges:ranges, espnRun:espnStat, pullWarnings:pullWarnings});
-    window.__seasonSnap=out;
-    console.log('Season snapshot v4:', Object.keys(players).length, 'players,', ranges?(Object.keys(ranges.p).length+' with per-game ranges from '+ranges.games+' ESPN games'):'no ranges', '·', Math.round(out.length/1024)+' KB');
-    if(pullWarnings.length) console.warn(pullWarnings.join('\n'));
-    var b=document.createElement('button');
-    b.textContent='Copy season snapshot ('+Object.keys(rosters).length+' teams · '+Object.keys(players).length+' players'+(ranges?' · ranges for '+Object.keys(ranges.p).length:' · no ranges')+')';
-    b.style.cssText='position:fixed;z-index:2147483647;left:50%;top:18px;transform:translateX(-50%);padding:14px 22px;border:0;border-radius:10px;font:700 15px system-ui;color:#fff;cursor:pointer;box-shadow:0 6px 24px rgba(0,0,0,.35);background:#04564A';
-    b.onclick=function(){
-      var ta=document.createElement('textarea'); ta.value=out; ta.style.cssText='position:fixed;left:-9999px'; document.body.appendChild(ta); ta.select();
-      var ok=false; try{ok=document.execCommand('copy');}catch(e){} ta.remove();
-      var fin=function(){b.remove(); toast('Copied. Paste it on the Season Board.');};
-      if(ok) fin(); else navigator.clipboard.writeText(out).then(fin,function(){b.textContent='Copy blocked. In the Console run: copy(__seasonSnap)'; b.style.background='#9E3C14';});
-    };
-    document.body.appendChild(b);
-  }catch(e){ toast('Failed: '+e.message,1); console.error(e); }
-})();
-
-</script>
 <script>
 /* ======================================================================
    Season Board core. Pure logic, no DOM: inlined into the page and run
@@ -1934,6 +2263,7 @@ function normalizeSettings(raw){
     scoring, objective, objectiveLabel: OBJECTIVES[objective].label,
     cats, unsupported, weights, slots, bench, il, size: slots.length + bench,
     teams: num(s.num_teams), maxAdds: num(s.max_weekly_adds), maxSeasonAdds: num(s.max_adds),
+    playoffStart: num(s.playoff_start_week),   /* Yahoo's name; the settings snippet doesn't read it yet (Dec 22) */
     waiver: {type: s.waiver_type||null, time: num(s.waiver_time)},
     currentWeek: num(s.current_week), startDate: s.start_date||null, endDate: s.end_date||null, weeks,
     warnings,
@@ -2577,7 +2907,7 @@ function computeBoard(league, snap, opts){
   }
 
   /* opponents and banked stats */
-  const oppName = {week: mu && mu.opp && teams[mu.opp] ? mu.opp : null, next: nx && nx.opp && teams[nx.opp] ? nx.opp : null, ros:null};
+  const oppName = {week: !opts.noOpp && mu && mu.opp && teams[mu.opp] ? mu.opp : null, next: nx && nx.opp && teams[nx.opp] ? nx.opp : null, ros:null};
   const banked = mu && mu.banked ? mu.banked : null;
   const fpOf = b => b ? BASE.reduce((a,k)=>a+(W[k]||0)*(+b[k]||0),0) : 0;
   const bankMe = {week: oppName.week && banked ? banked.me : null, next:null, ros:null};
@@ -2587,7 +2917,9 @@ function computeBoard(league, snap, opts){
     const oppT = oppName[h];
     const field = oppT ? [oppT] : Object.keys(teams).filter(t=>t!==me);
     const fieldW = field.map(t=>{ const T=teamWeek(teams[t],h,null,t); return {v:M.add(T.v, M.bankVec(bankOpp[h])), fp:T.fp+fpOf(bankOpp[h])}; });
-    const oppVs = fieldW.map(x=>x.v);
+    let oppVs = fieldW.map(x=>x.v);
+    /* opts.avgTeam (backtest experiments, Dec 22): with no real opponent, score against one league-average team */
+    if (opts.avgTeam && !oppT && oppVs.length){ const a = M.zero(); for (const x of oppVs) M.add(a, x, 1/oppVs.length); oppVs = [a]; }
     const score = rows => {
       const T = teamWeek(rows, h, null, me), v = M.add(T.v, M.bankVec(bankMe[h])), fp = T.fp + fpOf(bankMe[h]);
       if (pts) return {score: fp, fp, v, st:T.st};
@@ -2771,8 +3103,106 @@ function computeBoard(league, snap, opts){
       }
     }
     if (MOVES.size > 200) MOVES.clear();
-    MOVES.set(ck, res);
+    MOVES.set(ck, res); MOVEROWS.set(res, {rows, theirs: partner ? teams[partner].filter(x=>!new Set(addKeys).has(x.key)).concat(drops.map(asBN)) : null});
     return res;
+  }
+  const MOVEROWS = new WeakMap();
+
+  /* ---------- any opponent (Dec 22) ----------
+     A roster's average week (the rest-of-season week: players at their expected games, IL players from their return)
+     scored against the opponent you pick, each team's own average week:
+       {team}    one team                 {avg:true}   a league-average team (the other teams' average week, summed and
+       {sched}   your remaining schedule  (each remaining regular-season week against that week's opponent, so a team
+                                          you face twice counts twice)          {field}  every other team once each
+                                          (what rest of season has scored since Dec 15)
+     vs() always returns the odds against every team too (per), so a view can show all opponents at once.
+     Remaining schedule: past opponents (snap.results), this week's and next week's (snap.matchup), any future weeks the
+     pull has (snap.schedule: [{week, opp}]), and after that Yahoo's round robin assumed to repeat in the same order
+     (inferred, marked so). The last regular-season week comes from the settings (playoff_start_week) or opts.lastWeek;
+     without either, the schedule stops at the weeks the pull knows. */
+  const AVGW = new Map();
+  const avgWeek = t => { if (!AVGW.has(t)) AVGW.set(t, teamWeek(teams[t], "ros", null, t).v); return AVGW.get(t); };
+  function schedule(team){
+    team = team || me;
+    const nowW = snap.week && snap.week.n || null, out = [];
+    if (!nowW) return {weeks: out, lastWeek: null, inferred: false, why: "The pull has no week number."};
+    const lastWeek = opts.lastWeek || league.playoffStart && league.playoffStart-1 || snap.league && snap.league.playoffStart && snap.league.playoffStart-1 || null;
+    const known = new Map();
+    for (const [w, W] of Object.entries(snap.results||{})) for (const t of Object.values(W.teams||{})) if (t.team===team && t.opp) known.set(+w, t.opp);
+    if (team===me && mu && mu.opp) known.set(nowW, mu.opp);
+    if (team===me && nx && nx.opp) known.set(nowW+1, nx.opp);
+    for (const x of (snap.schedule||[])) if (x && x.week && (x.team||me)===team && x.opp) known.set(+x.week, x.opp);
+    const others = Object.keys(teams).filter(t=>t!==team), period = others.length;
+    /* the round robin: week k's opponent is week k-period's; a first pass with gaps gets the teams not yet faced */
+    const seq = new Map(known);
+    const first = [...known.entries()].filter(([w])=>w<=period).sort((a,b)=>a[0]-b[0]);
+    const unseen = others.filter(t=>!first.some(([,o])=>o===t));
+    let inferred = false;
+    for (let w=1; w<=period; w++) if (!seq.has(w) && unseen.length){ seq.set(w, unseen.shift()); if (w>nowW) inferred = true; }
+    const end = lastWeek || Math.max(...known.keys(), nowW+1);
+    for (let w=nowW; w<=end; w++){
+      let o = seq.get(w), guess = false;
+      if (!o){ let b = w; while (b>period && !seq.has(b)) b -= period; o = seq.get(b) || null; guess = true; if (o) inferred = true; }
+      out.push({week:w, opp:o, known: known.has(w), inferred: guess || (!known.has(w))});
+    }
+    return {weeks: out, lastWeek, inferred,
+      why: lastWeek ? null : "The league settings don't give the last regular-season week, so the schedule stops at the weeks the pull knows."};
+  }
+  function vs(rows, spec, team){
+    team = team || me; spec = spec || {field:true};
+    const v = teamWeek(rows || teams[team], "ros", null, team).v;
+    const others = Object.keys(teams).filter(t=>t!==team), per = {};
+    for (const t of others){ const p = M.winProbs(v, avgWeek(t)); per[t] = {probs:p, score:M.sumCats(p)}; }
+    const avgTeam = M.zero(); for (const t of others) M.add(avgTeam, avgWeek(t), 1/others.length);
+    const pa = M.winProbs(v, avgTeam), avgR = {probs:pa, score:M.sumCats(pa)};
+    let probs, weights = null, weeks = null;
+    if (spec.team){ if (!per[spec.team]) throw new Error("no team "+spec.team); probs = per[spec.team].probs; }
+    else if (spec.avg) probs = pa;
+    else {
+      weights = {};
+      if (spec.sched){ const S = schedule(team); weeks = S.weeks.filter(w=>w.opp && w.week > (snap.week && snap.week.n || 0)); for (const w of weeks) weights[w.opp] = (weights[w.opp]||0) + 1; }
+      else for (const t of others) weights[t] = 1;
+      const n = Object.values(weights).reduce((a,x)=>a+x,0);
+      probs = {}; for (const c of league.cats){ let a = 0; for (const [t,wt] of Object.entries(weights)) a += wt*per[t].probs[c.key]; probs[c.key] = n ? a/n : 0.5; }
+    }
+    const score = M.sumCats(probs);
+    return {probs, score, per, avg:avgR, weights, weeks, seasonCats: weeks ? score*weeks.length : null, v};
+  }
+  /* the range on a move against the picked opponent: its gain in each of the board's draws of games played and form
+     (the same draws as the bad-to-good bands), 10th, 50th and 90th percentile, and how often it comes out behind.
+     A gap between two moves smaller than these ranges is noise. Your side only. */
+  function vsBand(addKeys, dropKeys, spec){
+    if (pts) return null;
+    spec = spec || {field:true};
+    const D = draws(), others = Object.keys(teams).filter(t=>t!==me), f = volOf(me);
+    let wts = {};
+    if (spec.team) wts[spec.team] = 1;
+    else if (spec.sched){ for (const w of schedule().weeks) if (w.opp && w.week > (snap.week && snap.week.n || 0)) wts[w.opp] = (wts[w.opp]||0) + 1; }
+    else if (!spec.avg) for (const t of others) wts[t] = 1;
+    const adds = addKeys.map(k=>allRows.get(k)).filter(r=>r && r.x), drops = dropKeys.map(k=>allRows.get(k)).filter(r=>r && r.x);
+    const gains = new Float64Array(D.n), n = Object.values(wts).reduce((a,x)=>a+x,0);
+    for (let d=0; d<D.n; d++){
+      const v0 = D.teamV[me][d], v1 = M.add(M.zero(), v0);
+      for (const r of adds){ const g = D.g.get(r.key); if (g) M.add(v1, r.x.pg, g[d]*f); }
+      for (const r of drops){ const g = D.g.get(r.key); if (g) M.add(v1, r.x.pg, -g[d]*f); }
+      if (spec.avg){ const a = M.zero(); for (const t of others) M.add(a, D.teamV[t][d], 1/others.length); gains[d] = M.sumCats(M.winProbs(v1,a)) - M.sumCats(M.winProbs(v0,a)); continue; }
+      let s0 = 0; for (const [t,w] of Object.entries(wts)){ const o = D.teamV[t][d]; s0 += w*(M.sumCats(M.winProbs(v1,o)) - M.sumCats(M.winProbs(v0,o))); }
+      gains[d] = n ? s0/n : 0;
+    }
+    /* the draws leave out some of what the move's own number counts (who an IL return pushes out, pickups for hurt
+       players), so their middle can sit off it; the range is their spread, centred on the move's own number */
+    const E = evalMove(addKeys, dropKeys), R = MOVEROWS.get(E), point = R ? vs(R.rows, spec).score - vs(mine, spec).score : quant(gains,0.5);
+    const q10 = quant(gains,0.1), q50 = quant(gains,0.5), q90 = quant(gains,0.9), sh = point - q50;
+    return {lo:q10+sh, mid:point, hi:q90+sh, loseShare: Array.from(gains).filter(x=>x+sh<0).length/D.n};
+  }
+  /* a move or trade against the picked opponent: your roster after it, and the other team's if it's a trade */
+  function vsMove(addKeys, dropKeys, spec){
+    const E = evalMove(addKeys, dropKeys), R = MOVEROWS.get(E);
+    const before = vs(mine, spec), after = vs(R.rows, spec);
+    const per = {}; for (const t of Object.keys(after.per)) per[t] = after.per[t].score - before.per[t].score;
+    const out = {move:E, before, after, gain: after.score - before.score, perTeam: per};
+    if (E.partner && R.theirs){ const tb = vs(teams[E.partner], {field:true}, E.partner), ta = vs(R.theirs, {field:true}, E.partner); out.theirGain = ta.score - tb.score; }
+    return out;
   }
   /* another team's players valued like free agents: the best one-for-one swap from your roster */
   const VALS = new Map();
@@ -3160,7 +3590,7 @@ function computeBoard(league, snap, opts){
     return (VSFA[h] = {rep, map:out});
   }
 
-  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
+  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vs, vsMove, vsBand, schedule, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
     suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, MINE_MIN, collapseIdeas, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
