@@ -601,31 +601,6 @@ table.needs tr.picked td.nm{font-weight:600}
 .spsvg .spx{fill:var(--ink-3); font-size:10px}
 .spsvg .splast{fill:var(--ink-2); font-size:10px; font-family:"IBM Plex Mono",ui-monospace,monospace}
 .spsvg .sptry{fill:var(--rule-2)}
-
-/* ---------- Dec 22 redesign: one opponent pick for all three tabs; the bars live on My team ---------- */
-.opprow{display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:8px}
-.opprow .olbl{font-size:12px; color:var(--ink-3); margin-right:4px}
-.opprow button, .opprow select{border:1px solid var(--rule-2); background:transparent; color:var(--ink-2); border-radius:999px; padding:3px 12px; font-size:12px}
-.opprow button[aria-pressed="true"], .opprow select.on{background:var(--win-strong); border-color:var(--win-strong); color:var(--surface); font-weight:600}
-.opprow .onote{font-size:11px; color:var(--ink-3); margin-left:6px}
-.strip .frame{margin-left:auto; font-size:12px; color:var(--ink-3)}
-#boardwrap:not([data-tab="week"]){grid-template-columns:minmax(0,1fr)}
-#boardwrap:not([data-tab="week"]) .boardcol{display:none}
-.pline{font:400 10.5px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); white-space:normal}
-table.mx td.mc{padding:2px 1px}
-table.mx td.mc i{display:block; width:34px; height:20px; line-height:20px; border-radius:3px; text-align:center; font:600 10.5px/20px "IBM Plex Mono",monospace; font-style:normal; color:#fff}
-table.mx tr.on td{background:color-mix(in srgb, var(--win) 12%, transparent)}
-table.mx tr.avg td.nm{font-weight:600}
-table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); text-align:center}
-.idl{height:18px; line-height:18px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px}
-.idl.ih{font-size:11px; color:var(--ink-3)}
-.idl .give{color:var(--lose)} .idl .get{color:var(--win)}
-.slx{display:flex; gap:2px; height:18px}
-.slx s{display:block; width:34px; flex:none; text-decoration:none; text-align:center; font:400 10.5px/18px "IBM Plex Mono",monospace; color:var(--ink-2)}
-.rng2{display:block; font:400 10.5px/1.3 "IBM Plex Mono",monospace; color:var(--ink-3)}
-.bline{margin-top:10px}
-.bsum{margin-top:8px; font-weight:600}
-.both{display:inline-block; border:1px solid var(--lose); color:var(--lose); border-radius:6px; padding:2px 8px; font-size:11.5px}
 </style></head><body>
 <div class="wrap">
   <header>
@@ -652,9 +627,8 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
       </div>
     </div>
     <div class="strip" id="strip">Loading…</div>
-    <div class="opprow" id="opprow" role="group" aria-label="Opponent to score everything against"></div>
     <div class="tabbar" role="tablist" aria-label="Views">
-      <button data-tab="week" role="tab" aria-pressed="true">My team</button><button data-tab="trades" role="tab" aria-pressed="false">Trades</button><button data-tab="players" role="tab" aria-pressed="false">Free agents</button>
+      <button data-tab="week" role="tab" aria-pressed="true">This week</button><button data-tab="trades" role="tab" aria-pressed="false">Trades</button><button data-tab="players" role="tab" aria-pressed="false">Players</button>
       <label class="chk planchk" title="optional Target, Secure, Hold and Punt labels for each category, with plan gain scored under them, on every tab"><input type="checkbox" id="planon"> show plan labels</label>
     </div>
   </header>
@@ -684,10 +658,6 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
       </section>
     </aside>
     <div class="maincol">
-      <section class="panel" data-pane="week" id="vspanel">
-        <div class="panel-head"><h2>You against everyone · an average week</h2><span class="note" id="vs-note"></span></div>
-        <div class="tblwrap"><table class="st mx" id="vsall"></table></div>
-      </section>
       <section class="panel" data-pane="week">
         <div class="panel-head"><h2>My roster</h2><span class="note" id="roster-note"></span></div>
         <div class="tblwrap"><table class="st" id="roster"></table></div>
@@ -724,7 +694,7 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
         </div>
         <div id="bresult"></div>
       </section>
-      <section class="panel" data-pane="players" id="poolpanel">
+      <section class="panel" data-pane="week players" id="poolpanel">
         <div class="panel-head"><h2 id="pooltitle">Free agents</h2><h2 id="poolselwrap"><select class="poolsel" id="poolsel" aria-label="Players to show"></select></h2><span class="note" id="fa-note"></span></div>
         <div class="filters">
           <div class="chips" id="poschips"></div>
@@ -3226,11 +3196,9 @@ function computeBoard(league, snap, opts){
     return {lo:q10+sh, mid:point, hi:q90+sh, loseShare: Array.from(gains).filter(x=>x+sh<0).length/D.n};
   }
   /* a move or trade against the picked opponent: your roster after it, and the other team's if it's a trade */
-  const VSMINE = new Map();
   function vsMove(addKeys, dropKeys, spec){
-    const E = evalMove(addKeys, dropKeys), R = MOVEROWS.get(E), sk = JSON.stringify(spec||{field:true});
-    if (!VSMINE.has(sk)) VSMINE.set(sk, vs(mine, spec));
-    const before = VSMINE.get(sk), after = vs(R.rows, spec);
+    const E = evalMove(addKeys, dropKeys), R = MOVEROWS.get(E);
+    const before = vs(mine, spec), after = vs(R.rows, spec);
     const per = {}; for (const t of Object.keys(after.per)) per[t] = after.per[t].score - before.per[t].score;
     const out = {move:E, before, after, gain: after.score - before.score, perTeam: per};
     if (E.partner && R.theirs){ const tb = vs(teams[E.partner], {field:true}, E.partner), ta = vs(R.theirs, {field:true}, E.partner); out.theirGain = ta.score - tb.score; }
@@ -3621,21 +3589,8 @@ function computeBoard(league, snap, opts){
     }
     return (VSFA[h] = {rep, map:out});
   }
-  /* the same against the picked opponent (Dec 22): each of your players over the best free agent, or against not
-     having him for an IL player, in your average week scored with vs() */
-  const VSFAS = new Map();
-  function vsBestFAvs(spec){
-    if (pts) return null;
-    const sk = JSON.stringify(spec||{field:true}); if (VSFAS.has(sk)) return VSFAS.get(sk);
-    const rep = bestFA(), base = vs(mine, spec), out = new Map();
-    for (const r of mine) if (r.x){
-      const il = onIL(r), rows = mine.filter(x=>x.key!==r.key).concat(il || !rep ? [] : [asBN(rep)]), E = vs(rows, spec);
-      out.set(r.key, {total: base.score - E.score, il, per: Object.fromEntries(league.cats.map(c=>[c.key, (base.probs[c.key] - E.probs[c.key])*100]))});
-    }
-    const res = {rep, map:out}; VSFAS.set(sk, res); return res;
-  }
 
-  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vsBestFAvs, vs, vsMove, vsBand, schedule, avgWeek, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
+  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vs, vsMove, vsBand, schedule, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
     suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, MINE_MIN, collapseIdeas, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
@@ -4428,14 +4383,14 @@ $("inctoday").addEventListener("change", e=>{ S.incToday = e.target.checked; sav
 $("hideout").addEventListener("change", e=>{ S.hideOut = e.target.checked; save(); render(); });
 $("hidew").addEventListener("change", e=>{ S.hideW = e.target.checked; save(); render(); });
 $("pinsel").addEventListener("change", e=>{ S.pin = S.pin || {}; if (e.target.value) S.pin[S.cur] = e.target.value; else delete S.pin[S.cur]; save(); render(); mirrorSoon(); });
-document.addEventListener("change", e=>{ if (e.target && e.target.id==="oppteam"){ if (e.target.value) setOpp("team:"+e.target.value); return; }
-  if (e.target && e.target.id==="dockdrop"){ PICK.drop = e.target.value ? [e.target.value] : []; render(); mirrorSoon(); } });
+document.addEventListener("change", e=>{ if (e.target && e.target.id==="dockdrop"){ PICK.drop = e.target.value ? [e.target.value] : []; render(); mirrorSoon(); } });
 document.addEventListener("change", e=>{ const gl = e.target.closest && e.target.closest("[data-gl]"); if (gl) setGames(gl.dataset.gl, gl.value.trim());
   if (e.target.id==="igteam") ideaSet({gteam:e.target.value, get:null}); });
 $("q").addEventListener("input", ()=>render());
 $("gearbtn").addEventListener("click", ()=>{ const g = $("gear"); g.hidden = !g.hidden; $("gearbtn").setAttribute("aria-expanded", String(!g.hidden)); });
 $("helpbtn").addEventListener("click", ()=>{ const h = $("help"); h.open = true; if (h.scrollIntoView) h.scrollIntoView({behavior:"smooth"}); });
-document.querySelectorAll(".tabbar [data-tab]").forEach(b=>b.addEventListener("click", ()=>{ S.tab = b.dataset.tab; save(); render(); mirrorSoon(); }));
+document.querySelectorAll(".tabbar [data-tab]").forEach(b=>b.addEventListener("click", ()=>{ S.tab = b.dataset.tab;
+  if (S.tab==="trades") S.bh = "ros"; else if (S.tab==="week" && S.bh==="ros") S.bh = "week"; save(); render(); mirrorSoon(); }));
 const hdrH = () => { const hd = document.querySelector && document.querySelector("header"); if (hd && hd.offsetHeight && document.documentElement) document.documentElement.style.setProperty("--hdr", hd.offsetHeight+"px"); };
 if (window.addEventListener) window.addEventListener("resize", hdrH);
 $("snipview").textContent = $("snipsrc").textContent.trim();
@@ -4491,85 +4446,6 @@ const md = iso => iso.slice(5).replace("-","/");
 const HL = {week:"This wk", next:"Next wk", ros:"ROS"};
 const HLONG = {week:"This week", next:"Next week", ros:"Rest of season"};
 
-/* ---------- the opponent pick (Dec 22): one choice above all three tabs ----------
-   week / next: this week's or next week's matchup (the board's week views, as before). sched: each remaining
-   regular-season week against that week's opponent. avg: a league-average team. field: every other team once
-   (what rest of season meant before). team:<name>: one team. The last three and sched score an average week. */
-const OPPS = ["week","next","sched","avg","field"];
-function oppKey(B){
-  let o = S.opp || (S.bh==="ros" ? "field" : S.bh==="next" ? "next" : "week");   /* before Dec 22 the bars' horizon was the pick */
-  if (o.startsWith("team:")){ const t = o.slice(5); if (!B.teams[t] || t===B.me) o = "sched"; }
-  else if (!OPPS.includes(o)) o = "week";
-  if (B.pts && !["week","next","field"].includes(o)) o = "field";
-  return (S.opp = o);
-}
-const specOf = o => o==="sched" ? {sched:true} : o==="avg" ? {avg:true} : o==="field" ? {field:true} : o && o.startsWith("team:") ? {team:o.slice(5)} : null;
-const oppSpec = () => specOf(S.opp||"week");   /* null for this week and next week */
-/* what trades are scored against: the season pick; with this week or next week picked, every team (a trade is for the season) */
-const tradeKey = () => (S.opp==="week" || S.opp==="next") ? "field" : (S.opp||"field");
-function oppName(B, o){
-  o = o || S.opp;
-  return o==="week" ? `this week's opponent${B.H.week.opp?", "+B.H.week.opp:""}` : o==="next" ? `next week's opponent${B.H.next.opp?", "+B.H.next.opp:""}`
-    : o==="sched" ? "your remaining schedule" : o==="avg" ? "a league-average team" : o==="field" ? "every team" : o.slice(5);
-}
-const oppShort = o => o==="sched" ? "Schedule" : o==="avg" ? "Avg team" : o==="field" ? "Everyone" : o.startsWith("team:") ? last(o.slice(5)) : HL[o];
-function setOpp(o){ S.opp = o; if (o!=="week" && o!=="next") S.lastSeason = o; save(); render(); mirrorSoon(); }
-const VSC = new WeakMap();
-function vsMemo(B, kind, gets, gives, spec){
-  let m = VSC.get(B); if (!m){ m = new Map(); VSC.set(B, m); }
-  const k = kind+"|"+JSON.stringify(spec)+"|"+gets.join(",")+"|"+gives.join(",");
-  if (!m.has(k)){ let v = null; try { v = kind==="band" ? B.vsBand(gets, gives, spec) : B.vsMove(gets, gives, spec); } catch(e){ console.error(e); } m.set(k, v); }
-  return m.get(k);
-}
-const vsm = (B, gets, gives, spec) => vsMemo(B, "move", gets, gives, spec);
-const vsb = (B, gets, gives, spec) => vsMemo(B, "band", gets, gives, spec);
-const perOf = (B, vm) => Object.fromEntries(B.league.cats.map(c=>[c.key, (vm.after.probs[c.key]-vm.before.probs[c.key])*100]));
-const f2 = x => (x>=0?"+":"−")+Math.abs(x).toFixed(2), f3 = x => (x>=0?"+":"−")+Math.abs(x).toFixed(3);
-const bandTxt = b => b ? `${f2(b.lo)} to ${f2(b.hi)}` : "";
-function pickKeys(B){ return {add:PICK.add.filter(k=>B.allRows.has(k)), drop:PICK.drop.filter(k=>B.mine.some(r=>r.key===k))}; }
-/* remaining regular-season weeks after this one, from the schedule */
-const weeksLeft = B => B.schedule().weeks.filter(w=>w.week > (B.header.week||0)).length;
-/* a player's per-game line, every category of the league, in the stat source picked under the gear */
-function statCols(B, r){
-  const L = r && r.x ? r.x.L : null;
-  return B.league.cats.map(c=>{
-    if (!L) return {c, t:"—"};
-    if (c.kind==="ratio"){ const pr = RATIO_PARTS[c.key], a = pr ? L[pr[1]] : 0, m = pr ? L[pr[0]] : 0;
-      return {c, t: pr && a ? (c.binom ? (m/a).toFixed(3).replace(/^0/,"") : (m/a).toFixed(2)) : "—"}; }
-    const v = L[c.key]; return {c, t: v==null ? "—" : (+v).toFixed(c.key==="pts" ? 1 : 1)};
-  });
-}
-function statLine(B, r){
-  if (!r || !r.x) return "";
-  return statCols(B, r).map(x=>x.c.kind==="ratio" ? `${x.t} ${x.c.label.replace(/%$/,"")}` : `${x.t} ${x.c.label.toLowerCase()}`).join(" · ");
-}
-const statRow = (B, r) => `<span class="slx">${statCols(B, r).map(x=>`<s title="${esc(`${r?r.name:""}: ${x.c.label} per game`)}">${esc(x.t)}</s>`).join("")}</span>`;
-function renderOpp(B){
-  const el = $("opprow"); if (!el) return;
-  const o = S.opp, os = others(B), Sc = B.pts ? null : B.schedule();
-  const guess = Sc && Sc.weeks.some(w=>w.inferred && w.week > (B.header.week||0));
-  const btn = (k, label, tip) => `<button type="button" data-opp="${esc(k)}" aria-pressed="${o===k}" title="${esc(tip)}">${label}</button>`;
-  el.innerHTML = `<span class="olbl">Score everything against:</span>`
-    + btn("week", `This week${B.H.week.opp?` · ${esc(B.H.week.opp)}`:""}`, "this week's matchup: banked since Monday plus the rest of the week")
-    + btn("next", `Next week${B.H.next.opp?` · ${esc(B.H.next.opp)}`:""}`, "next week's matchup")
-    + (B.pts ? btn("field", "Rest of season · everyone", "an average week against every team")
-      : btn("sched", "Rest of season · your schedule", "an average week against each remaining regular-season opponent, once per week you play them")
-        + btn("avg", "League average", "an average week against a league-average team")
-        + btn("field", "Everyone", "an average week against every team once (what rest of season meant before)")
-        + `<select id="oppteam" class="${o.startsWith("team:")?"on":""}" aria-label="One team"><option value="">One team ▾</option>${os.map(t=>`<option value="${esc(t)}"${o==="team:"+t?" selected":""}>${esc(t)}</option>`).join("")}</select>`)
-    + `<span class="onote">applies to all three tabs${guess?" · * = guessed opponent":""}${Sc && !Sc.lastWeek ? " · your schedule stops at next week until your next pull reads the league's playoff weeks" : ""}</span>`;
-}
-/* the season frame in the header: from the league's Settings page, read by the season snippet once a season */
-function frameLine(B){
-  const LI = B.leagueInfo, fr = [];
-  if (LI && LI.playoffStart){ const pw = (LI.playoffWeeks||[]).length ? LI.playoffWeeks : [LI.playoffStart];
-    fr.push(`Regular season ends week ${LI.playoffStart-1}`);
-    const ex = [LI.playoffTeams ? LI.playoffTeams+" teams" : "", LI.playoffEnds ? "ends "+LI.playoffEnds : ""].filter(Boolean).join(", ");
-    fr.push(`Playoffs week${pw.length>1?"s":""} ${pw.length>1 ? Math.min(...pw)+"–"+Math.max(...pw) : pw[0]}${ex?` (${ex})`:""}`); }
-  if (LI && LI.tradeEnd) fr.push(`Trade deadline ${LI.tradeEnd}`);
-  return fr.length ? fr.join(" · ") : "Playoff weeks and the trade deadline come with your next pull";
-}
-
 function render(){
   const ids = leagueIds();
   if (S.cur && !ids.includes(S.cur)) S.cur = ids[0]||null;
@@ -4605,10 +4481,8 @@ function render(){
   $("warns").innerHTML = W.length ? `<div class="warn-box"><ul>${W.map(w=>`<li>${esc(w)}</li>`).join("")}</ul></div>` : "";
   $("wbadge").hidden = !W.length; $("wbadge").textContent = W.length ? String(W.length) : "";
   $("gearbtn").title = W.length ? `Data and settings · ${W.length} note${W.length>1?"s":""} about this snapshot` : "Data and settings";
-  oppKey(B); S.bh = S.opp==="week" ? "week" : S.opp==="next" ? "next" : "ros";
-  $("bhtabs").hidden = true;   /* the opponent pick above the tabs replaces the horizon buttons */
   const ev = move(B);
-  renderStrip(B); renderOpp(B); renderBars(B); if (S.tab==="week") renderVsAll(B, ev); renderReality(B); renderMove(B, ev); if (S.tab==="trades") renderTrades(B, ev); renderRoster(B);   /* trades only when that tab shows: it's the slow part, and switching tabs draws it */ renderFA(B); hdrH(); renderSpread();
+  renderStrip(B); renderBars(B); renderReality(B); renderMove(B, ev); if (S.tab==="trades") renderTrades(B, ev); renderRoster(B);   /* trades only when that tab shows: it's the slow part, and switching tabs draws it */ renderFA(B); hdrH(); renderSpread();
 }
 
 function renderStrip(B){
@@ -4622,7 +4496,6 @@ function renderStrip(B){
   parts.push(h.addsLeft==null ? `<span title="Yahoo's snapshot doesn't carry adds used this week yet">adds left: <b>not in snapshot</b>${h.addsMax!=null?` (max ${h.addsMax})`:""}</span>` : `<span>adds left: <b>${h.addsLeft}</b>${h.addsMax!=null?` of ${h.addsMax}`:""}</span>`);
   parts.push(`<span>${days.length ? `${dow(days[0])} ${md(days[0])} – ${dow(days[days.length-1])} ${md(days[days.length-1])} · <b>${days.length}</b> days left` : "no days left this week"}</span>`);
   if (B.openSpots) parts.push(`<span><b>${B.openSpots}</b> open roster spot${B.openSpots>1?"s":""}</span>`);
-  parts.push(`<span class="frame">${esc(frameLine(B))}</span>`);
   $("strip").innerHTML = parts.filter(Boolean).join("");
 }
 
@@ -4701,7 +4574,7 @@ function moveNums(B, h, gets, gives){
   return out;
 }
 function cstripHead(B, kind, labels, title, wide){
-  const s = S.sort[kind] || {k:"", d:-1};
+  const s = S.sort[kind];
   return `<th class="l csh" title="${esc(title)}"><span class="cs head${wide?" wide":""}">${B.league.cats.map(c=>{ const on = s.k==="c:"+c.key, l = labels ? labels[c.key] : "";
     return `<button class="cc${l?" l"+l:""}${on?" on":""}" data-sort="${kind}:c:${esc(c.key)}" title="${esc(`sort by ${c.label}${l?` (${LBL[l]})`:""}`)}">${esc(c.label)}${on?(s.d>0?"↑":"↓"):""}</button>`; }).join("")}</span></th>`;
 }
@@ -4711,20 +4584,11 @@ function renderBars(B){
   if (!SB.HORIZONS.includes(S.bh)) S.bh = "week";
   if (S.unit!=="game") S.unit = "week";
   document.querySelectorAll("#unittabs [data-unit]").forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.unit===S.unit)));
-  const h = S.bh, ev = move(B), isR = h==="ros", sp = B.pts ? null : oppSpec();
-  let H = B.H[h], wsp = null;
-  if (sp && !sp.field){   /* rest of season against the pick: your average week scored with vs() */
-    const R = B.vs(B.mine, sp), HR = B.H.ros;
-    let oppStats = null;
-    if (sp.team) oppStats = B.M.catStats(B.avgWeek(sp.team));
-    else if (sp.avg){ const a = B.M.zero(), os = others(B); for (const t of os) B.M.add(a, B.avgWeek(t), 1/os.length); oppStats = B.M.catStats(a); }
-    H = {opp: sp.team || null, base:{probs:R.probs, score:R.score, v:HR.base.v}, stats: HR.stats, oppStats};
-    if (ev){ const pk = pickKeys(B), vm = vsm(B, pk.add, pk.drop, sp); if (vm) wsp = {score:vm.after.score, probs:vm.after.probs, stats:ev.mine.ros.stats}; }
-  }
+  const h = S.bh, H = B.H[h], ev = move(B), isR = h==="ros";
   document.querySelectorAll("#bhtabs [data-bh]").forEach(b=>{ const x = b.dataset.bh, d = ev ? ev.mine[x].after-ev.mine[x].before : null;
     b.setAttribute("aria-pressed", String(x===h)); b.innerHTML = `${HL[x]}${d!=null?` <span class="${cls(B,d)}">${sg(B,d)}</span>`:""}`; });
-  const wi = wsp || (ev ? {score:ev.mine[h].after, probs:ev.mine[h].probs, stats:ev.mine[h].stats} : null);
-  $("cat-title").textContent = sp ? `Rest of season vs ${oppName(B)}` : `${HLONG[h]} ${H.opp ? "vs "+H.opp : "vs the league"}`;
+  const wi = ev ? {score:ev.mine[h].after, probs:ev.mine[h].probs, stats:ev.mine[h].stats} : null;
+  $("cat-title").textContent = `${HLONG[h]} ${H.opp ? "vs "+H.opp : isR ? "vs the league" : "vs the league"}`;
   renderMoveNote(B, ev);
   if (B.pts){
     const mine = H.base.score, after = wi ? wi.score : null, opp = H.oppFP;
@@ -4735,11 +4599,11 @@ function renderBars(B){
   }
   const P = H.base.probs, ms = H.stats || (H.base.v ? B.M.catStats(H.base.v) : {});
   const lab = S.planLabels ? (isR ? strategy(B) : weekStrat(B, h)) : null;
-  const sug = isR ? (B.suggestStrategy()||{}) : null, bd = isR && (!sp || sp.field) ? B.bands() : null;
+  const sug = isR ? (B.suggestStrategy()||{}) : null, bd = isR ? B.bands() : null;
   const pc = x => Math.round(x*100);
   $("cat-note").innerHTML = wi
     ? `expected cats ${H.base.score.toFixed(2)} → <b>${wi.score.toFixed(2)}</b> <span class="${cls(B,wi.score-H.base.score)}">${sg(B,wi.score-H.base.score)}</span> · <a href="#" data-clear="1">clear</a>`
-    : `expected cats <b>${H.base.score.toFixed(2)}</b> of ${B.league.cats.length} · ${h==="week"&&H.opp ? "banked + rest of week" : sp && sp.sched ? `an average week against your remaining schedule (${weeksLeft(B)} week${weeksLeft(B)===1?"":"s"} after this one)` : isR ? "an average week" : "projected"}`;
+    : `expected cats <b>${H.base.score.toFixed(2)}</b> of ${B.league.cats.length} · ${h==="week"&&H.opp ? "banked + rest of week" : isR ? "an average week" : "projected"}`;
   $("bars").innerHTML = B.league.cats.map(c=>{
     const v = P[c.key], a = wi ? wi.probs[c.key] : null, d = wi ? (a-v)*100 : 0;
     const m0 = ms[c.key] ? ms[c.key][0] : null, m1 = wi && wi.stats && wi.stats[c.key] ? wi.stats[c.key][0] : null, opp = H.oppStats && H.oppStats[c.key] ? H.oppStats[c.key][0] : null;
@@ -4755,30 +4619,9 @@ function renderBars(B){
     const name = `<button class="catbtn" data-wantcat="${esc(c.key)}" title="${esc(S.tab==="players" && poolOf(B)==="FA" ? `sort free agents by what they add to ${c.label}` : `trades and pickups that raise ${c.label}`)}">${esc(c.label)}</button>`;
     const warn = l && wi && ((l==="S" && a < B.SECURE_FLOOR && v >= B.SECURE_FLOOR) || (l==="H" && a < v-0.05)) ? `<span title="${l==="S"?"a Secure category drops below "+pc(B.SECURE_FLOOR)+"%":"a Hold category loses more than 5 points"}"> ⚠</span>` : "";
     const val = wi ? `${esc(SB.oddsLabel(a))} <span class="${ppc(d)}">${pp(d)}</span>${warn}` : esc(SB.oddsLabel(v));
-    const tip = `${c.label}: ${pc(v)}% to win it${sp?` in an average week against ${oppName(B)}`:H.opp?" against "+H.opp:isR?" in an average week against the league":""}${g?`, ${ord(g.rank)} of ${g.of} in the league`:""}${b?`; bad case ${pc(b.lo)}%, good case ${pc(b.hi)}% (the thin line)`:""}${wi?`; ${pc(a)}% with the move loaded`:""}.`;
+    const tip = `${c.label}: ${pc(v)}% to win it${H.opp?" against "+H.opp:isR?" in an average week against the league":""}${g?`, ${ord(g.rank)} of ${g.of} in the league`:""}${b?`; bad case ${pc(b.lo)}%, good case ${pc(b.hi)}% (the thin line)`:""}${wi?`; ${pc(a)}% with the move loaded`:""}.`;
     return `<div class="bar${l?" b"+l:""}" title="${esc(tip)}"><span class="cat">${name}${chip}</span><span class="track">${track}<i class="tick"></i></span><span class="val mono">${val}</span><span class="qty mono">${qty}</span></div>`;
   }).join("") + `<div class="wplan-note">${lab ? `${isR?"Season plan":HLONG[h]+" plan"}: ${lab.anySet ? `solid = your call, dashed = the board's suggestion${isR?"":` · <a href="#" data-wreset="${h}">back to the suggestion</a>`}` : "the board's suggestion"} · click a label to change it${isR?"":" · starts over each week"}. ` : ""}Click a category for ${S.tab==="players"?"the free agents who raise it":"trades and pickups that raise it"}.${isR?" The thin line under a bar runs from a bad case to a good case for injuries and form.":""}</div>${isR?gamesSetLine(B):""}`;
-}
-/* ---------- My team: you against everyone, an average week. One row per team, plus a league-average team; each
-   cell your odds of winning that category in an average week against them. A loaded move shows its after. Click a
-   row to score everything against that team. ---------- */
-function renderVsAll(B, ev){
-  const P = $("vspanel"); if (!P) return; P.hidden = !!B.pts; if (B.pts) return;
-  const pk = pickKeys(B), cats = B.league.cats, pc = x => Math.round(x*100);
-  const F0 = B.vs(B.mine, {field:true}), A0 = B.vs(B.mine, {avg:true});
-  const vF = ev ? vsm(B, pk.add, pk.drop, {field:true}) : null, vA = ev ? vsm(B, pk.add, pk.drop, {avg:true}) : null;
-  const F = vF ? vF.after : F0, A = vA ? vA.after : A0;
-  const Sc = B.schedule(), now = B.header.week || 0, wk = {};
-  for (const w of Sc.weeks) if (w.opp && w.week >= now) (wk[w.opp] = wk[w.opp] || []).push(w.week + (w.inferred ? "*" : ""));
-  const rows = [{k:"avg", name:"League average team", probs:A.probs, score:A.score, s0:A0.score}]
-    .concat(others(B).map(t=>({k:"team:"+t, name:t, probs:F.per[t].probs, score:F.per[t].score, s0:F0.per[t].score, weeks:wk[t]||[]})).sort((a,b)=>b.score-a.score));
-  const thisOpp = B.H.week.opp, nextOpp = B.H.next.opp;
-  $("vs-note").innerHTML = `your odds per category · cats: expected categories won${ev?" with the move loaded (change)":""} · week: when you play them${Sc.inferred?" (* guessed from the league's rotation)":""} · click a row to score everything against that team`;
-  $("vsall").innerHTML = `<thead><tr><th class="l">Team</th>${cats.map(c=>`<th class="mc">${esc(c.label)}</th>`).join("")}<th class="hcol">Cats</th><th class="l">Week</th></tr></thead><tbody>${
-    rows.map(r=>{ const on = S.opp===r.k, d = r.score - r.s0;
-      const tag = r.name===thisOpp ? " · this week" : r.name===nextOpp ? " · next week" : "";
-      return `<tr data-opp="${esc(r.k)}" class="pick${on?" on":""}${r.k==="avg"?" avg":""}"><td class="nm">${esc(r.name)}${tag?`<span class="sub2">${tag}</span>`:""}</td>${cats.map(c=>{ const p = r.probs[c.key];
-        return `<td class="mc" title="${esc(`${c.label}: ${pc(p)}% to win it in an average week against ${r.name}`)}"><i style="background:${colorFor(p)}">${pc(p)}</i></td>`; }).join("")}<td class="hv"><span class="v">${r.score.toFixed(1)}</span>${ev?`<span class="sub2 ${cls(B,d)}">${sg(B,d)}</span>`:""}</td><td class="l"><span class="sub2">${r.weeks ? (r.weeks.join(", ") || "—") : ""}</span></td></tr>`; }).join("")}</tbody>`;
 }
 /* ---------- model vs results: what the board expects next to what has happened ---------- */
 /* Backtest on finished weeks (core backtest()): the current model and the old one, once per pull. About a second, so the panel draws first and fills this in. */
@@ -4879,12 +4722,8 @@ function renderMove(B, ev){
   const names = a => a.map(x=>esc(x.name)).join(", "), trade = ev.adds.some(a=>a.from);
   const head = [ev.adds.length ? `<b>Get</b> ${names(ev.adds)}${ev.partner?` from ${esc(ev.partner)}`:""}` : "", ev.adds.length && !trade && ev.drops.length<=1 ? dropPicker(B, ev) : ev.drops.length ? `<b>${trade?"Give":"Drop"}</b> ${names(ev.drops)}` : ""].filter(Boolean).join(" · ");
   const ec = x => ev.mine[x].after-ev.mine[x].before;   /* Dec 22: no plan number (his words: an "opaque metric"); the labels mark the strip instead */
-  const pk = pickKeys(B), sp = B.pts ? null : oppSpec(), sk = B.pts ? "field" : (S.opp==="week"||S.opp==="next" ? (S.lastSeason||"sched") : S.opp), ssp = B.pts ? null : specOf(sk);
-  const sv = ssp && !ssp.field ? vsm(B, pk.add, pk.drop, ssp) : null;
-  const hz = B.pts ? SB.HORIZONS.map(x=>`<button class="hz" data-bh="${x}" aria-pressed="${x===S.bh}" title="show ${HLONG[x].toLowerCase()} on the bars">${HL[x]} <span class="${cls(B,ec(x))}">${sg(B,ec(x))}</span></button>`).join("")
-    : [["week","This wk",ec("week")], ["next","Next wk",ec("next")], [sk, oppShort(sk), sv ? sv.gain : ec("ros")]].map(([o,l,d])=>`<button class="hz" data-opp="${esc(o)}" aria-pressed="${o===S.opp}" title="${esc(`score everything against ${oppName(B,o)}`)}">${esc(l)} <span class="${cls(B,d)}">${sg(B,d)}</span></button>`).join("");
-  const h = S.bh, vm = sp && !sp.field ? vsm(B, pk.add, pk.drop, sp) : null;
-  const strip = B.pts ? "" : cstrip(B, vm ? perOf(B, vm) : Object.fromEntries(B.league.cats.map(c=>[c.key, (ev.mine[h].probs[c.key]-B.H[h].base.probs[c.key])*100])), S.planLabels ? labelsFor(B, h) : null, sp ? oppShort(S.opp) : HL[h], null, moveNums(B, h, pk.add, pk.drop) || undefined);
+  const hz = SB.HORIZONS.map(x=>`<button class="hz" data-bh="${x}" aria-pressed="${x===S.bh}" title="show ${HLONG[x].toLowerCase()} on the bars">${HL[x]} <span class="${cls(B,ec(x))}">${sg(B,ec(x))}</span></button>`).join("");
+  const h = S.bh, strip = B.pts ? "" : cstrip(B, Object.fromEntries(B.league.cats.map(c=>[c.key, (ev.mine[h].probs[c.key]-B.H[h].base.probs[c.key])*100])), S.planLabels ? labelsFor(B, h) : null, HL[h], null, moveNums(B, h, PICK.add.filter(k=>B.allRows.has(k)), PICK.drop.filter(k=>B.mine.some(r=>r.key===k))) || undefined);
   sum.innerHTML = `<span class="mhead">${head}</span><span class="side"><span class="who">${B.pts?"Points":"Exp. cats"}</span>${hz}</span>${strip}<a href="#" data-clear="1">clear</a>`;
 }
 
@@ -4953,8 +4792,7 @@ function resetWStrat(h){
 }
 
 /* ---------- Trades: ideas from three directions, and a builder to adjust the loaded trade ---------- */
-let IDEAROWS = [], IDEASTAT = null;
-function ideaRowsNow(){ return IDEAROWS; }   /* the ideas on screen, for tests */
+let IDEAROWS = [];
 function renderTrades(B, ev){ renderNeeds(B); renderIdeas(B); renderBuilder(B, ev); }
 const zSum = rows => rows.reduce((a,r)=>a+(r && r.val1!=null ? r.val1 : 0), 0);
 const rowOf = (B, k) => B.mine.find(r=>r.key===k) || (B.teams[B.teamOf.get(k)]||[]).find(r=>r.key===k) || B.allRows.get(k);
@@ -4976,16 +4814,6 @@ function renderBuilder(B, ev){
   if (!ev || !ev.adds.some(a=>a.from)){ box.innerHTML = `<div class="note bhint">${ev && fa.length ? "The move on the bars is a free-agent pickup; pick another team's players here to build a trade." : "Load a trade idea above, or pick players on both sides here. 2-for-1 and 2-for-2 work. The bars show what it does to each category."}</div>`; return; }
   const gives = ev.drops.map(d=>rowOf(B, d.key)), gets = ev.adds.map(a=>rowOf(B, a.key));
   const lines = [`<div class="cats">Value (league z): you give <b>${zSum(gives).toFixed(1)}</b>, you get <b>${zSum(gets).toFixed(1)}</b>${ev.theirs ? ` · ${esc(ev.partner)} ${sg(B, ev.theirs.ros.after-ev.theirs.ros.before)} ${B.pts?"points a week":"expected cats"}` : ""}${B.pts ? "" : " · the bars show each category; switch them between this week, next week and rest of season"}</div>`];
-  if (!B.pts){   /* each player's per-game line over the strip, and the trade in one line (Dec 22 wireframe) */
-    const tk = tradeKey(), tsp = specOf(tk), vsTxt = tk==="field" ? "every team" : oppName(B, tk), pk = pickKeys(B);
-    const vm = vsm(B, pk.add, pk.drop, tsp), bd = vsb(B, pk.add, pk.drop, tsp), lab = S.planLabels ? labelsFor(B, "ros") : null;
-    const L = pk.drop.map(k=>({k, side:"give"})).concat(pk.add.map(k=>({k, side:"get"})));
-    if (vm){
-      const nm = k => { const r = rowOf(B, k) || {}; return `${esc(r.name||"")}${r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}<span class="sub2"> ${esc([r.pos, r.nba].filter(Boolean).join(" · "))}</span>`; };
-      lines.push(`<table class="st bline"><thead><tr><th class="l"></th>${cstripHead(B, "bl", lab, "each player's per-game line, then the change in your odds of winning each category", true)}</tr></thead><tbody><tr><td class="nm"><div class="idl ih"></div>${L.map(x=>`<div class="idl"><span class="${x.side}">${x.side==="give"?"−":"+"} </span>${nm(x.k)}</div>`).join("")}<div class="idl ih">change in your odds, points</div></td><td class="l csd"><div class="idl ih"></div>${L.map(x=>`<div class="idl">${statRow(B, rowOf(B, x.k))}</div>`).join("")}${cstrip(B, perOf(B, vm), lab, `against ${vsTxt}`, null, moveNums(B, "ros", pk.add, pk.drop))}</td></tr></tbody></table>`);
-      lines.push(`<div class="bsum">You ${sg(B, vm.gain)} cats a week against ${esc(vsTxt)}${bd?` (${bandTxt(bd)})`:""}${vm.theirGain!=null?` · ${esc(ev.partner)} ${sg(B, vm.theirGain)} against every team`:""} · market value: you give ${zSum(gives).toFixed(1)}, you get ${zSum(gets).toFixed(1)} (league z)</div>`);
-    }
-  }
   if (B.pts){ const HZ = SB.HORIZONS;
     lines.push(`<table class="mt"><thead><tr><th class="l"></th>${HZ.map(h=>`<th>${HL[h]}</th>`).join("")}</tr></thead><tbody><tr><td class="l">Projected points</td>${HZ.map(h=>`<td>${ev.mine[h].before.toFixed(0)} → <b>${ev.mine[h].after.toFixed(0)}</b> <span class="${cls(B,ev.mine[h].after-ev.mine[h].before)}">${sg(B,ev.mine[h].after-ev.mine[h].before)}</span></td>`).join("")}</tr></tbody></table>`); }
   box.innerHTML = lines.join("");
@@ -5058,18 +4886,11 @@ function ideaRows(B){
           zGive:dr && dr.val1!=null ? dr.val1 : 0, zGet:r.val1!=null ? r.val1 : 0, probs:Object.fromEntries(B.league.cats.map(c=>[c.key, base[c.key]+f.per[c.key].raw/100]))}); } }
   } else if (o.mode==="give") rows = o.give ? B.deals().filter(d=>d.give===o.give).map(fromDeal).concat(o.fair ? B.swaps2().filter(p=>p.gives.includes(o.give)).map(fromPack) : []) : [];
   else rows = o.get ? B.packagesFor(o.get).map(fromPack).concat(o.fair ? B.swaps2().filter(p=>p.gets.includes(o.get)).map(fromPack) : []) : [];
-  const q = String($("iq").value||"").trim().toLowerCase(), sp = specOf(tradeKey());
-  rows = rows.filter(d=>d.probs && (o.team==="ALL" || d.team===o.team)
+  const q = String($("iq").value||"").trim().toLowerCase();
+  rows = rows.filter(d=>d.probs && (o.team==="ALL" || d.team===o.team) && (!o.fair || d.kind==="fa" || B.helpsBoth(d))
     && (!q || (d.getNames.join(" ")+" "+d.giveNames.join(" ")+" "+d.team).toLowerCase().includes(q)));
-  /* against the opponent picked above the tabs (Dec 22): your side rescored with vs(), theirs against everyone */
-  if (sp && !sp.field) for (const d of rows){ const vm = vsm(B, d.gets, d.gives, sp); if (!vm) continue;
-    d.mine = vm.gain; d.probs = vm.after.probs; d.base = vm.before.probs; if (d.kind==="trade" && vm.theirGain!=null) d.theirs = vm.theirGain; }
-  const both = d => sp && !sp.field ? d.mine >= B.MINE_MIN && d.theirs!=null && d.theirs >= B.MUTUAL_MIN : B.helpsBoth(d);
-  const tradesAll = rows.filter(d=>d.kind==="trade");
-  IDEASTAT = {checked: tradesAll.length, both: tradesAll.filter(both).length};
-  rows = rows.filter(d=>!o.fair || d.kind==="fa" || both(d));
-  for (const d of rows){ const b0 = d.base || base; d.dc = Object.fromEntries(B.league.cats.map(c=>[c.key, (d.probs[c.key]-b0[c.key])*100]));
-    d.plan = st ? B.stratDelta(b0, d.probs, st.eff).total : null; d.fair = d.kind==="fa" || B.isFair(d); }
+  for (const d of rows){ d.dc = Object.fromEntries(B.league.cats.map(c=>[c.key, (d.probs[c.key]-base[c.key])*100]));
+    d.plan = st ? B.stratDelta(base, d.probs, st.eff).total : null; d.fair = d.kind==="fa" || B.isFair(d); }
   if (o.mode==="cat") rows = rows.filter(d=>d.dc[o.cat] >= 1);
   rows = B.collapseIdeas(rows);
   const s = S.sort.id; if (s.k==="plan") s.k = "cats";
@@ -5094,21 +4915,12 @@ function renderIdeas(B){
     : o.mode==="give" ? (o.give ? `${rows.length} one-for-ones for ${nm(o.give)}` : "Pick one of your players")
     : (o.get ? `${rows.length} ways to get ${nm(o.get)}: one of your players, or two` : "Pick a team and a player");
   const fb = $("ideafocus"); if (fb){ fb.hidden = o.team==="ALL"; fb.innerHTML = o.team==="ALL" ? "" : `Trades with <b>${esc(o.team)}</b> · <a href="#" data-nteam="${esc(o.team)}">show every team</a>`; }
-  const tk = tradeKey(), tsp = specOf(tk), vsTxt = tk==="field" ? "every team" : oppName(B, tk);
-  $("idea-note").innerHTML = `${what} · you: change in expected categories won in an average week against ${esc(vsTxt)}${S.opp==="week"||S.opp==="next" ? " (a trade is for the season, so with this week or next week picked, trades are scored against every team)" : ""}, with its range; them: against every team · above the strip, each player's per-game line in the same columns · click a row to load it, then adjust it in the builder below`
-    + (IDEASTAT && IDEASTAT.checked ? `<div class="both">${IDEASTAT.both < IDEASTAT.checked/5 ? "Only " : ""}${IDEASTAT.both} of ${IDEASTAT.checked} trades checked help both sides (you against ${esc(vsTxt)}, them against every team).</div>` : "");
+  $("idea-note").innerHTML = `${what} · rest of season · the strip shows each category's change in your odds · click a row to load it onto the bars, then adjust it in the builder below`;
   IDEAROWS = rows.slice(0, 60);
-  const pn = k => { const r = rowOf(B, k) || {}; return `<span class="pn" data-pspread="${esc(k)}" role="button" tabindex="0" title="${esc(`${r.name}: game-to-game spread`)}">${esc(r.name||"")}</span>${r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}<span class="sub2"> ${esc([r.pos, r.nba].filter(Boolean).join(" · "))}</span>`; };
-  const hl = o.mode==="cat" ? o.cat : null, ncol = 5;
-  IDEAROWS.forEach((d,i)=>{ d.band = i < 30 ? vsb(B, d.gets, d.gives, tsp) : null; });
-  const lines = d => d.gives.map(k=>({k, side:"give"})).concat(d.gets.map(k=>({k, side:"get"})));
-  $("ideas").innerHTML = `<thead><tr><th class="l">Trade <span class="sub2">· − you give, + you get</span></th>${th("id","value",`<span title="league-wide z, what other managers see: what you give → what you get. Sorts by the gap.">Value (z)</span>`,"hcol")}${th("id","cats",`<span title="change in your expected categories won in an average week against ${esc(vsTxt)}, and its range (8 in 10 of the board's draws of games played and form)">You</span>`,"hcol")}${cstripHead(B, "id", st?st.eff:null, "each player's per-game line, then the change in your odds of winning each category; click a category to sort", true)}${th("id","them",`<span title="the other team's change in expected categories won in an average week against every team, as the model sees them">Them</span>`,"hcol")}</tr></thead><tbody>${
-    IDEAROWS.map((d,i)=>{ const L = lines(d), kind = d.kind==="fa" ? `free agent pickup${d.waiver?" (on waivers)":""}` : `${d.gives.length}-for-${d.gets.length} with ${esc(d.team)}`;
-      const head = `<div class="idl ih">${kind}${d.alts?` · <span title="${d.alts} more trade${d.alts>1?"s":""} with this team built on the same two players, with different throw-ins; this is the one that helps you most">+${d.alts} similar</span>`:""}${d.fair?"":` · <span class="muted" title="what you get is worth more than about one point of league z over what you give, or they come out behind">uneven</span>`}${d.kind==="fa"&&!d.gives.length?` · <span class="muted">open spot</span>`:""}</div>`;
-      const namesTd = head + L.map(x=>`<div class="idl"><span class="${x.side}">${x.side==="give"?"−":"+"} </span>${pn(x.k)}</div>`).join("");
-      const linesTd = `<div class="idl ih"></div>` + L.map(x=>`<div class="idl">${statRow(B, rowOf(B, x.k))}</div>`).join("");
-      const b = d.band, both = d.kind==="trade" && d.theirs!=null && d.mine > 0 && d.theirs > 0;
-      return `<tr data-idea="${i}" class="pick${sameSet(PICK.add,d.gets)&&sameSet(PICK.drop,d.gives)?" picked":""}"><td class="nm">${namesTd}</td><td class="hv"><span class="v">${d.zGive.toFixed(1)} → ${d.zGet.toFixed(1)}</span></td><td class="hv"><span class="v ${cls(B,d.mine)}">${sg(B,d.mine)}</span>${b?`<span class="rng2">${bandTxt(b)}</span>`:""}${both?`<span class="sub2 pos">helps both</span>`:""}</td><td class="l csd">${linesTd}${cstrip(B, d.dc, st?st.eff:null, `against ${vsTxt}`, hl, moveNums(B, "ros", d.gets, d.gives))}</td><td class="hv">${d.theirs==null?`<span class="zero">—</span>`:`<span class="v ${cls(B,d.theirs)}">${sg(B,d.theirs)}</span>`}</td></tr>`; }).join("")
+  const names = (keys, ns) => keys.map((k,i)=>{ const r = rowOf(B, k); return `<span class="pn" data-pspread="${esc(k)}" role="button" tabindex="0" title="${esc(`${ns[i]}: game-to-game spread`)}">${esc(ns[i])}</span>${r&&r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}`; }).join(" + ");
+  const hl = o.mode==="cat" ? o.cat : null, ncol = 6;
+  $("ideas").innerHTML = `<thead><tr><th class="l">You give</th><th class="l">You get</th>${th("id","value",`<span title="league-wide z, what other managers see: what you give → what you get. Sorts by the gap.">Value (z)</span>`,"hcol")}${th("id","cats",`<span title="change in your expected categories won per average week, rest of season">Exp. cats</span>`,"hcol")}${cstripHead(B, "id", st?st.eff:null, "change in your rest-of-season odds of winning each category; click a category to sort", true)}${th("id","them",`<span title="the other team's change in expected categories won, rest of season, as the model sees them">Them</span>`,"hcol")}</tr></thead><tbody>${
+    IDEAROWS.map((d,i)=>`<tr data-idea="${i}" class="pick${sameSet(PICK.add,d.gets)&&sameSet(PICK.drop,d.gives)?" picked":""}"><td class="nm">${d.gives.length ? names(d.gives, d.giveNames) : `<span class="muted">nobody (open spot)</span>`}</td><td class="nm">${names(d.gets, d.getNames)}<div class="meta">${esc(d.team)}${d.waiver?" · on waivers":""}${d.alts?` · <span title="${d.alts} more trade${d.alts>1?"s":""} with this team built on the same two players, with different throw-ins; this is the one that helps you most">+${d.alts} similar</span>`:""}${d.gives.length!==d.gets.length||d.gets.length>1?` · ${d.gives.length}-for-${d.gets.length}`:""}${d.fair?"":` · <span class="muted" title="what you get is worth more than about one point of league z over what you give, or they come out behind">uneven</span>`}</div></td><td class="hv"><span class="v">${d.zGive.toFixed(1)} → ${d.zGet.toFixed(1)}</span></td><td class="hv"><span class="v ${cls(B,d.mine)}">${sg(B,d.mine)}</span></td><td class="l csd">${cstrip(B, d.dc, st?st.eff:null, "rest of season", hl, moveNums(B, "ros", d.gets, d.gives))}</td><td class="hv">${d.theirs==null?`<span class="zero">—</span>`:`<span class="v ${cls(B,d.theirs)}">${sg(B,d.theirs)}</span>`}</td></tr>`).join("")
     || `<tr><td class="l" colspan="${ncol}">${o.mode!=="cat" && !(o.give||o.get) ? "Pick a player above." : "Nothing matches these filters."}</td></tr>`}</tbody>`;
 }
 
@@ -5147,12 +4959,12 @@ function gamesSetLine(B){
 function nameCell(r, vs){
   const min = r.min && (r.min.recent!=null || r.min.season!=null) ? ` · ${r.min.recent!=null?(+r.min.recent).toFixed(0):"?"}/${r.min.season!=null?(+r.min.season).toFixed(0):"?"} min` : "";
   const vb = vs ? `<button type="button" class="vsb" data-pvs="${esc(r.key)}" data-pvsd="${esc(vs.drop||"")}" title="${esc(vs.drop ? `compare ${r.name} with ${vs.dropName||"the player he'd replace"}, game by game` : `compare ${r.name} with someone, game by game`)}">vs</button>` : "";
-  return `<td class="nm"><span class="pn" data-pspread="${esc(r.key)}" role="button" tabindex="0" title="${esc(`${r.name}: game-to-game spread`)}">${esc(r.name)}</span>${vb}${r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}${r.waiver?`<span class="badge W" title="on waivers: needs a claim">W</span>`:""}${gset(r)}<div class="meta">${r.team?`<b>${esc(r.team)}</b> · `:""}${esc(r.pos)} · ${esc(r.nba)}${min}${r.used&&r.used!==S.source?` · ${esc(r.used)}`:""}</div>${CACHE.board && r.x ? `<div class="pline" title="per game, from the stat source under the gear">${esc(statLine(CACHE.board, r))}</div>` : ""}</td>`;
+  return `<td class="nm"><span class="pn" data-pspread="${esc(r.key)}" role="button" tabindex="0" title="${esc(`${r.name}: game-to-game spread`)}">${esc(r.name)}</span>${vb}${r.status?`<span class="badge ${esc(r.status)}">${esc(r.status)}</span>`:""}${r.waiver?`<span class="badge W" title="on waivers: needs a claim">W</span>`:""}${gset(r)}<div class="meta">${r.team?`<b>${esc(r.team)}</b> · `:""}${esc(r.pos)} · ${esc(r.nba)}${min}${r.used&&r.used!==S.source?` · ${esc(r.used)}`:""}</div></td>`;
 }
 const SLOT_RANK = (B, s) => { const i = B.league.slots.indexOf(s); return i>=0 ? i : /^BN$/i.test(s) ? 50 : 60; };
 function sorter(B, kind){
   const {k, d} = S.sort[kind];
-  const V = kind==="ro" && (k==="vsfa" || k.startsWith("c:")) && !B.pts ? rosterV(B) : null;
+  const V = kind==="ro" && (k==="vsfa" || k.startsWith("c:")) && !B.pts ? B.vsBestFA(SB.HORIZONS.includes(S.bh)?S.bh:"week") : null;
   const vs = r => { const m = V && V.map.get(r.key); return !m ? -1e9 : k==="vsfa" ? m.total : m.per[k.slice(2)]; };
   const g = r => k==="name" ? r.name : k==="slot" ? SLOT_RANK(B, r.slot) : V ? vs(r) : r.val[k] ?? -1e9;
   return (a,b) => { const x=g(a), y=g(b); return (x>y?1:x<y?-1:0)*d; };
@@ -5160,12 +4972,9 @@ function sorter(B, kind){
 const th = (kind, k, label, c) => { const on = S.sort[kind].k===k; return `<th class="${c||""}${on?" on":""}" data-sort="${kind}:${k}">${label}${on?(S.sort[kind].d>0?" ↑":" ↓"):""}</th>`; };
 const glCell = (B, r) => { const f = B.gamesOf(r); return `<td class="hv">${f ? glInput(r, f)+`<span class="sub2">${f.lo}–${f.hi}${f.src==="you"?" · yours":""}</span>` : ""}</td>`; };
 const GL_TH = `<th class="hcol" title="games left this season: the board's number (Yahoo's projection), or yours. Type a number to set it for any player; clear it to go back.">Games left</th>`;
-/* each of your players over the best free agent, against the opponent picked above the tabs */
-function rosterV(B){ if (B.pts) return null; const sp = oppSpec(); return sp && !sp.field ? B.vsBestFAvs(sp) : B.vsBestFA(SB.HORIZONS.includes(S.bh)?S.bh:"week"); }
 function renderRoster(B){
-  const h = SB.HORIZONS.includes(S.bh) ? S.bh : "week", sp = B.pts ? null : oppSpec();
-  const V = rosterV(B), rep = V && V.rep, lab = S.planLabels && V ? labelsFor(B, h) : null;
-  const HLONG = {week:"This week", next:"Next week", ros: sp && !sp.field ? `Rest of season against ${oppName(B)}` : "Rest of season"};
+  const h = SB.HORIZONS.includes(S.bh) ? S.bh : "week";
+  const V = B.pts ? null : B.vsBestFA(h), rep = V && V.rep, lab = S.planLabels && V ? labelsFor(B, h) : null;
   if (S.sort.ro.k.startsWith("c:") && !(V && catOf(B, S.sort.ro.k.slice(2)))) S.sort.ro = {k:"slot", d:1};
   const rows = B.mine.slice().sort(sorter(B,"ro")), gl = S.tab==="players", ck = S.sort.ro.k.startsWith("c:") ? S.sort.ro.k.slice(2) : null;
   $("roster-note").textContent = `${B.mine.length} players · ${B.pts?"projected points":"expected cats"} he adds` + (rep ? ` · the strip and Over FA: what he gives you over ${rep.name}, the best free-agent pickup (rest of season), in ${HLONG[h].toLowerCase()} odds; IL players against not having him` : "");
@@ -5203,44 +5012,7 @@ function renderFA(B){
 }
 /* free agents, on This week and Players: expected cats per horizon, plan gain (labels on), and a strip of
    each category's change in odds for the horizon on the bars. A click loads that horizon's swap onto the bars. */
-/* free agents against the opponent picked above the tabs (your schedule, a league-average team, one team): each row one
-   move, add him and drop that player, scored with the same model as the bars: change in expected categories won in an
-   average week against the pick, with its range (10th to 90th percentile of the board's 200 draws of games played and
-   form), the strip, and over your remaining regular-season weeks. Drops tried: the board's three best rest-of-season
-   drops for him (or your pinned drop, or an open spot); the best two against the pick are shown. */
-const FA_SCORED = 60, FA_SHOWN = 40;
-function renderFAListSpec(B, list0, src, sp){
-  const pin = pinOf(B), cats = B.league.cats, lab = S.planLabels ? labelsFor(B, "ros") : null, nW = weeksLeft(B);
-  let s = S.sort.fa;
-  if (!(/^(name|opp)$/.test(s.k) || (s.k.startsWith("c:") && catOf(B, s.k.slice(2))))) s = S.sort.fa = {k:"opp", d:-1};
-  const ck = s.k.startsWith("c:") ? s.k.slice(2) : null;
-  const pool = list0.slice().sort((a,b)=>(b.val.ros??-1e9)-(a.val.ros??-1e9)).slice(0, FA_SCORED);
-  const moves = [];
-  for (const r of pool){
-    let cands = pin ? [pin] : B.openSpots ? [""] : Object.entries((r.by||{}).ros||{}).filter(([k])=>k).sort((x,y)=>y[1].v-x[1].v).slice(0,3).map(([k])=>k);
-    if (!cands.length && r.drop && r.drop.ros){ const d = B.droppable.find(x=>x.name===r.drop.ros); if (d) cands = [d.key]; }
-    const sc = cands.map(d=>({d, vm: vsm(B, [r.key], d ? [d] : [], sp)})).filter(x=>x.vm).sort((a,b)=>b.vm.gain-a.vm.gain);
-    if (sc.length) moves.push({r, top:sc[0], alt:sc[1]||null});
-  }
-  const g = m => s.k==="name" ? m.r.name : ck ? perOf(B, m.top.vm)[ck] : m.top.vm.gain;
-  moves.sort((a,b)=>{ const x=g(a), y=g(b); return (x>y?1:x<y?-1:0)*s.d; });
-  const shown = moves.slice(0, FA_SHOWN);
-  let allCross = shown.length > 0;
-  const one = (m, x, sub) => {
-    const r = m.r, d = x.d, dr = d ? rowOf(B, d) : null, b = vsb(B, [r.key], d ? [d] : [], sp);
-    if (b && (b.lo > 0 || b.hi < 0)) allCross = false;
-    const vm = x.vm, per = perOf(B, vm);
-    return `<tr data-fapick="${esc(r.key)}" data-fadrop="${esc(d||"")}" data-fah="ros" class="pick${sub?" altmove":""}${PICK.add.includes(r.key)&&(PICK.drop[0]||"")===(d||"")?" picked":""}">${sub ? `<td class="nm"></td>` : nameCell(r, {drop:d, dropName:dr?dr.name:""})}<td class="l dropc">${dr ? `${sub?`<span class="muted">or </span>`:""}<span class="dropn">${esc(dr.name)}</span>` : `<span class="muted">open spot</span>`}</td><td class="hv" title="${esc(`add ${r.name}${dr?`, drop ${dr.name}`:""}: change in expected categories won in an average week against ${oppName(B)}${b?`; 8 in 10 of the board's draws of games played and form land between ${f2(b.lo)} and ${f2(b.hi)}`:""}`)}"><span class="v ${cls(B,vm.gain)}">${f3(vm.gain)}</span>${b?`<span class="rng2">${bandTxt(b)}</span>`:""}</td><td class="l csd">${cstrip(B, per, lab, `against ${oppName(B)}: add ${r.name}${dr?`, drop ${dr.name}`:""}`, ck, moveNums(B, "ros", [r.key], d ? [d] : []))}</td><td class="hv" title="over your ${nW} remaining regular-season week${nW===1?"":"s"}"><span class="v ${cls(B,vm.gain)}">${nW ? sg(B, vm.gain*nW).replace(/(\.\d)\d$/,"$1") : "—"}</span></td></tr>`;
-  };
-  const body = shown.map(m=>one(m, m.top, false) + (m.alt ? one(m, m.alt, true) : "")).join("");
-  $("fa-note").textContent = `${moves.length} scored of ${src.length} (the ${FA_SCORED} best rest-of-season adds that fit your filters) · each row is one move (add him, drop that player), scored against ${oppName(B)}; the next-best drop sits under it`
-    + ` · cats a week: change in expected categories won in an average week, with its range (8 in 10 of the board's 200 draws of games played and form) · season: over your ${nW} remaining regular-season week${nW===1?"":"s"} · click a row to load it`
-    + (allCross ? " · every range here crosses zero: on these numbers alone, none of these adds is clearly better than standing pat" : "");
-  $("fa").innerHTML = `<thead><tr>${th("fa","name","Player","l")}<th class="l">Drop</th>${th("fa","opp",`<span title="change in expected categories won in an average week against ${esc(oppName(B))}, and its range">Cats a week</span>`,"hcol")}${cstripHead(B, "fa", lab, `each category's change in your odds against ${oppName(B)}; click a category to sort`)}<th class="hcol" title="over your remaining regular-season weeks">Season</th></tr></thead><tbody>${
-    body || `<tr><td class="l" colspan="5">No free agent fits these filters.</td></tr>`}</tbody>`;
-}
 function renderFAList(B, list0, src){
-  { const sp = oppSpec(); if (sp && !sp.field) return renderFAListSpec(B, list0, src, sp); }
   const pin = pinOf(B), h = S.bh, cats = B.league.cats, I = h==="ros" ? B.faPlan(ALLT(B), pin) : B.weekFA(ALLT(B), h, pin);
   const lab = S.planLabels ? labelsFor(B, h) : null, PL = null;   /* Dec 22: no Plan column; the labels mark the strip */
   const G = S.tab==="players" ? B.faPlan(ALLT(B), pin) : null;
@@ -5282,12 +5054,11 @@ document.addEventListener("click", e=>{
   const t = e.target.closest("[data-sort]"), pb = e.target.closest("[data-pos]");
   if (t){ const [kind,...rest] = t.dataset.sort.split(":"), k = rest.join(":"); const s = S.sort[kind] || (S.sort[kind] = {k, d:-1});
     if (s.k===k) s.d *= -1; else { s.k = k; s.d = (k==="name"||k==="slot"||(kind==="id"&&k==="value")) ? 1 : -1; }
-    if (kind==="fa" && SB.HORIZONS.includes(k)){ S.bh = k; S.opp = k==="ros" ? "field" : k; }
+    if (kind==="fa" && SB.HORIZONS.includes(k)) S.bh = k;
     save(); render(); mirrorSoon(); return; }
   if (pb){ S.pos = pb.dataset.pos; save(); render(); return; }
   if (e.target.closest("[data-clear]")){ e.preventDefault(); PICK = {add:[], drop:[]}; render(); mirrorSoon(); return; }
-  const op = e.target.closest("[data-opp]"); if (op){ setOpp(op.dataset.opp); return; }
-  const bh = e.target.closest("[data-bh]"); if (bh){ const x = bh.dataset.bh; S.opp = x==="ros" ? "field" : x; S.bh = x; save(); render(); mirrorSoon(); return; }
+  const bh = e.target.closest("[data-bh]"); if (bh){ S.bh = bh.dataset.bh; save(); render(); mirrorSoon(); return; }
   const un = e.target.closest("[data-unit]"); if (un){ S.unit = un.dataset.unit==="game" ? "game" : "week"; save(); render(); mirrorSoon(); return; }
   const wb = e.target.closest("[data-wstrat]"); if (wb){ setWStrat(wb.dataset.wstrat, S.bh); return; }
   const wr = e.target.closest("[data-wreset]"); if (wr){ e.preventDefault(); resetWStrat(wr.dataset.wreset); return; }
@@ -5295,7 +5066,7 @@ document.addEventListener("click", e=>{
   const wc = e.target.closest("[data-wantcat]");
   if (wc){ const k = wc.dataset.wantcat, B = CACHE.board;
     if (S.tab==="players" && B && poolOf(B)==="FA") S.sort.fa = {k:"c:"+k, d:-1};
-    else { S.tab = "trades"; S.idea = Object.assign(S.idea||{}, {mode:"cat", cat:k}); S.sort.id = {k:"c:"+k, d:-1}; S.sort.tn = {k:"best", d:-1}; }
+    else { S.tab = "trades"; S.bh = "ros"; S.idea = Object.assign(S.idea||{}, {mode:"cat", cat:k}); S.sort.id = {k:"c:"+k, d:-1}; S.sort.tn = {k:"best", d:-1}; }
     save(); render(); mirrorSoon(); return; }
   const im = e.target.closest("[data-imode]"); if (im){ const m = im.dataset.imode, o = S.idea||{}; if (m!==o.mode) S.sort.id = m==="cat" && o.cat ? {k:"c:"+o.cat, d:-1} : {k:"cats", d:-1}; ideaSet({mode:m}); return; }
   const ic = e.target.closest("[data-icat]"); if (ic){ S.sort.id = {k:"c:"+ic.dataset.icat, d:-1}; S.sort.tn = {k:"best", d:-1}; ideaSet({cat:ic.dataset.icat}); return; }
@@ -5308,13 +5079,13 @@ document.addEventListener("click", e=>{
   if (id){ const d = IDEAROWS[+id.dataset.idea]; if (d){
     const same = sameSet(PICK.add, d.gets) && sameSet(PICK.drop, d.gives);
     PICK = same ? {add:[], drop:[]} : {add:d.gets.slice(), drop:d.gives.slice()};
-    if (!same){ if (d.kind==="trade"){ S.bteam = S.bteam||{}; S.bteam[S.cur] = d.team; } save(); }
+    if (!same){ S.bh = "ros"; if (d.kind==="trade"){ S.bteam = S.bteam||{}; S.bteam[S.cur] = d.team; } save(); }
     render(); mirrorSoon(); } return; }
   const fp = e.target.closest("[data-fapick]");
   if (fp){ const k = fp.dataset.fapick, d = fp.dataset.fadrop;
     const same = PICK.add.length===1 && PICK.add[0]===k;
     PICK = same ? {add:[], drop:[]} : {add:[k], drop: d ? [d] : []};
-    if (!same) save();
+    if (!same){ S.bh = fp.dataset.fah || S.bh; save(); }
     render(); mirrorSoon(); return; }
   const tr = e.target.closest("[data-pick]");
   if (tr){ const [kind,...k] = tr.dataset.pick.split(":"); const key = k.join(":");
