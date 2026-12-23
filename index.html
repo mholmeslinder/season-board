@@ -620,6 +620,15 @@ table.needs tr.picked td.nm{font-weight:600}
 #rosterwrap [data-pane]{display:block}
 #roster td.nm{min-width:220px; max-width:300px}
 .tblwrap{max-width:100%}
+/* Dec 23: column headers (the category names over the strips) stay in view under the page header as you scroll a long
+   list. The list wrappers stop being sideways scroll boxes on wide screens (nothing overflows there; the overlap test
+   checks), because a scroll box would pin its header inside itself instead of under the page header. Below 1200 px a
+   list scrolls sideways inside its own box, so its header stays at its top. */
+#roster td.hv{max-width:118px} #roster td.hv .sub2{white-space:normal}
+@media (min-width:1200px){
+  #boardwrap .maincol .tblwrap, #rosterwrap .tblwrap{overflow:visible}
+  #boardwrap .maincol table.st thead th, #rosterwrap table.st thead th{top:var(--hdr,150px); z-index:3; box-shadow:0 1px 0 var(--rule)}
+}
 .pline{font:400 10.5px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); white-space:normal}
 table.mx td.mc{padding:2px 1px}
 table.mx td.mc i{display:block; width:34px; height:20px; line-height:20px; border-radius:3px; text-align:center; font:600 10.5px/20px "IBM Plex Mono",monospace; font-style:normal; color:#fff}
@@ -2982,8 +2991,8 @@ function computeBoard(league, snap, opts){
     let oppVs = fieldW.map(x=>x.v);
     /* opts.avgTeam (backtest experiments, Dec 22): with no real opponent, score against one league-average team */
     if (opts.avgTeam && !oppT && oppVs.length){ const a = M.zero(); for (const x of oppVs) M.add(a, x, 1/oppVs.length); oppVs = [a]; }
-    const score = (rows, prio) => {
-      const T = teamWeek(rows, h, null, me, prio), v = M.add(T.v, M.bankVec(bankMe[h])), fp = T.fp + fpOf(bankMe[h]);
+    const score = (rows, prio, force) => {
+      const T = teamWeek(rows, h, force || null, me, prio), v = M.add(T.v, M.bankVec(bankMe[h])), fp = T.fp + fpOf(bankMe[h]);
       if (pts) return {score: fp, fp, v, st:T.st};
       const p = M.vsField(v, oppVs);
       return {score: M.sumCats(p), probs:p, v, st:T.st, fp};
@@ -3661,6 +3670,23 @@ function computeBoard(league, snap, opts){
   }
   /* the same against the picked opponent (Dec 22): each of your players over the best free agent, or against not
      having him for an IL player, in your average week scored with vs() */
+  /* sit-start this week (Dec 23, Matt: "'this week' is sit/start value"): what starting a player on his game nights
+     adds over not starting him, with your roster the same either way. Started: first in the lineup on each of his nights
+     (and never the one dropped for an IL return). Benched: the same roster, his games not played, so on a full night your
+     next man up starts in his place and on other nights nobody does. Per category, points of this week's odds. IL-slot
+     players start nothing from there, so they get none. */
+  let SITS = null;
+  function sitStart(){
+    if (pts) return null;
+    if (SITS) return SITS;
+    const map = new Map();
+    for (const r of mine) if (r.x){
+      if (onIL(r)){ map.set(r.key, {total:0, per:Object.fromEntries(league.cats.map(c=>[c.key,0])), il:true}); continue; }
+      const U = H.week.score(mine, r.key), Z = H.week.score(mine, r.key, {[r.key]:0});
+      map.set(r.key, {total: U.score - Z.score, il:false, per: Object.fromEntries(league.cats.map(c=>[c.key, (U.probs[c.key] - Z.probs[c.key])*100]))});
+    }
+    return (SITS = {rep:null, map, sit:true});
+  }
   const VSFAS = new Map();
   function vsBestFAvs(spec){
     if (pts) return null;
@@ -3674,7 +3700,7 @@ function computeBoard(league, snap, opts){
     const res = {rep, map:out}; VSFAS.set(sk, res); return res;
   }
 
-  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vsBestFAvs, ilMoves, vs, vsMove, vsBand, schedule, avgWeek, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
+  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vsBestFAvs, sitStart, ilMoves, vs, vsMove, vsBand, schedule, avgWeek, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
     suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, MINE_MIN, collapseIdeas, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
@@ -5168,7 +5194,8 @@ function ilNote(B, r, h){
   return "";
 }
 function hv(B, r, h, kind){
-  const asU = kind==="ro" && r.asUsed && r.asUsed[h]!=null && !B.onIL(r), v = asU ? r.asUsed[h] : r.val[h], sub = [];
+  const ss = kind==="ro" && h==="week" && !B.onIL(r) && B.sitStart ? (B.sitStart()||{map:new Map()}).map.get(r.key) : null;
+  const asU = kind==="ro" && r.asUsed && r.asUsed[h]!=null && !B.onIL(r), v = ss ? ss.total : asU ? r.asUsed[h] : r.val[h], sub = [];
   if (kind==="ro"){ const n = ilNote(B, r, h); if (n) sub.push(n); }
   if (kind==="fa" && r.drop[h] && !r.pinned) sub.push(`<span class="sub2">for ${esc(last(r.drop[h]))}</span>`);
   if (r.ifBack && r.ifBack[h]!=null) sub.push(`<span class="sub2 back" title="value if he were playing">if back ${fv(B,r.ifBack[h])}${r.ifBackDrop&&kind!=="fa"?` (for ${esc(last(r.ifBackDrop))})`:""}</span>`);
@@ -5177,8 +5204,8 @@ function hv(B, r, h, kind){
   else if (kind==="ro" && !B.onIL(r) && r.starts && r.starts[h]){ const st = r.starts[h];
     sub.push(`<span class="sub2" title="${esc(`${st.of} game${st.of===1?"":"s"} ${HLONG[h].toLowerCase()}; ${st.full} on nights when more of your players play than your lineup holds, where someone sits`)}">${st.of} g${st.full?` · ${st.full} on full nights`:""}</span>`); }
   else if (h==="next") sub.push(B.onIL(r) ? `<span class="sub2" title="in an IL slot, so none of his games count until you move him to an active slot">IL · ${(r.g.next||[]).length} g</span>` : `<span class="sub2">${r.starts[h].of} g</span>`);
-  if (asU && Math.abs(r.asUsed[h]-r.val[h]) >= 0.005) sub.push(`<span class="sub2 cost" title="${esc(`the board's own lineup: ${r.name} ${fv(B,r.val[h])}, because ${ilOf(B,h) && ilOf(B,h).cut.has(r.key) ? "it drops him for an IL return" : "it sits him on some full nights"}`)}">lineup ${fv(B,r.val[h])}</span>`);
-  const title = kind==="ro" && asU ? `${r.name} as used: in your lineup for his games (first on full nights, and if someone has to go for an IL return, it isn't him), minus without him` : kind==="fa" ? (r.drop[h] ? `${r.pinned?"your swap":"best swap"}: add ${r.name}, drop ${r.drop[h]}` : "plain add into an open spot") : "with him minus without him (spot left empty)";
+  if (asU && !ss && Math.abs(r.asUsed[h]-r.val[h]) >= 0.005) sub.push(`<span class="sub2 cost" title="${esc(`the board's own lineup: ${r.name} ${fv(B,r.val[h])}, because ${ilOf(B,h) && ilOf(B,h).cut.has(r.key) ? "it drops him for an IL return" : "it sits him on some full nights"}`)}">lineup ${fv(B,r.val[h])}</span>`);
+  const title = ss ? `This week, sit-start: ${r.name} started on his game nights minus benched (same roster; on a full night your next man up plays instead)` : kind==="ro" && asU ? `${r.name} as used: in your lineup for his games (first on full nights, and if someone has to go for an IL return, it isn't him), minus without him` : kind==="fa" ? (r.drop[h] ? `${r.pinned?"your swap":"best swap"}: add ${r.name}, drop ${r.drop[h]}` : "plain add into an open spot") : "with him minus without him (spot left empty)";
   return `<td class="hv" title="${esc(title)}"><span class="v ${cls(B,v)}">${fv(B,v)}</span>${sub.join("")}</td>`;
 }
 function daysCell(B, r, mini){
@@ -5210,25 +5237,29 @@ function sorter(B, kind){
   const {k, d} = S.sort[kind];
   const V = kind==="ro" && (k==="vsfa" || k.startsWith("c:")) && !B.pts ? rosterV(B) : null;
   const vs = r => { const m = V && V.map.get(r.key); return !m ? -1e9 : k==="vsfa" ? m.total : m.per[k.slice(2)]; };
-  const g = r => k==="name" ? r.name : k==="slot" ? SLOT_RANK(B, r.slot) : V ? vs(r) : (kind==="ro" && r.asUsed && !B.onIL(r) ? r.asUsed[k] : r.val[k]) ?? -1e9;
+  const g = r => k==="name" ? r.name : k==="slot" ? SLOT_RANK(B, r.slot) : V ? vs(r) : (kind==="ro" && k==="week" && !B.onIL(r) && B.sitStart ? B.sitStart().map.get(r.key).total : kind==="ro" && r.asUsed && !B.onIL(r) ? r.asUsed[k] : r.val[k]) ?? -1e9;
   return (a,b) => { const x=g(a), y=g(b); return (x>y?1:x<y?-1:0)*d; };
 }
 const th = (kind, k, label, c) => { const on = S.sort[kind].k===k; return `<th class="${c||""}${on?" on":""}" data-sort="${kind}:${k}">${label}${on?(S.sort[kind].d>0?" ↑":" ↓"):""}</th>`; };
 const glCell = (B, r) => { const f = B.gamesOf(r); return `<td class="hv">${f ? glInput(r, f)+`<span class="sub2">${f.lo}–${f.hi}${f.src==="you"?" · yours":""}</span>` : ""}</td>`; };
 const GL_TH = `<th class="hcol" title="games left this season: the board's number (Yahoo's projection), or yours. Type a number to set it for any player; clear it to go back.">Games left</th>`;
 /* each of your players over the best free agent, against the opponent picked above the tabs */
-function rosterV(B){ if (B.pts) return null; const sp = oppSpec(); return sp && !sp.field ? B.vsBestFAvs(sp) : B.vsBestFA(SB.HORIZONS.includes(S.bh)?S.bh:"week"); }
+function rosterV(B){ if (B.pts) return null; const sp = oppSpec(); if (sp && !sp.field) return B.vsBestFAvs(sp);
+  const h = SB.HORIZONS.includes(S.bh) ? S.bh : "week";
+  return h==="week" && B.sitStart ? B.sitStart() : B.vsBestFA(h); }   /* Dec 23 (Matt): this week is sit-start; next week and the season stay over the best free agent */
 function renderRoster(B){
   const h = SB.HORIZONS.includes(S.bh) ? S.bh : "week", sp = B.pts ? null : oppSpec();
   const V = rosterV(B), rep = V && V.rep, lab = S.planLabels && V ? labelsFor(B, h) : null;
   const HLONG = {week:"This week", next:"Next week", ros: sp && !sp.field ? `Rest of season against ${oppName(B)}` : "Rest of season"};
   if (S.sort.ro.k.startsWith("c:") && !(V && catOf(B, S.sort.ro.k.slice(2)))) S.sort.ro = {k:"slot", d:1};
   const rows = B.mine.slice().sort(sorter(B,"ro")), gl = S.tab==="players", ck = S.sort.ro.k.startsWith("c:") ? S.sort.ro.k.slice(2) : null;
-  $("roster-note").textContent = `${B.mine.length} players · ${B.pts?"projected points":"expected cats"} he adds as used (in your lineup for his games; "lineup" under a number is what the board's own lineup gets from him when that differs)` + (rep ? ` · the strip and Over FA: what he gives you over ${rep.name}, the best free-agent pickup (rest of season), in ${HLONG[h].toLowerCase()} odds; IL players against not having him` : "");
+  const sit = V && V.sit;
+  $("roster-note").textContent = `${B.mine.length} players · ${B.pts?"projected points":"expected cats"} he adds as used (in your lineup for his games; "lineup" under a number is what the board's own lineup gets from him when that differs)` + (sit ? " · This wk, Start and the strip: sit-start, what starting him on his game nights adds over benching him (on a full night your next man up plays instead; on other nights nobody does), in this week's odds; IL players start nothing" : rep ? ` · the strip and Over FA: what he gives you over ${rep.name}, the best free-agent pickup (rest of season), in ${HLONG[h].toLowerCase()} odds; IL players against not having him` : "");
   const vsCells = r => { if (!V) return ""; const m = V.map.get(r.key);
     if (!m) return `<td class="hv"></td><td class="l csd"></td>`;
+    if (sit) return `<td class="hv" title="${esc(m.il ? "This week: in an IL slot, so he starts nothing" : `This week: ${r.name} started on his game nights minus benched (your next man up plays on full nights)`)}"><span class="v ${cls(B,m.total)}">${fv(B,m.total)}</span>${m.il?`<span class="sub2">IL</span>`:""}</td><td class="l csd">${cstrip(B, m.per, lab, m.il ? `This wk: ${r.name} is in an IL slot` : `This wk: ${r.name} started over benched`, ck)}</td>`;
     return `<td class="hv" title="${esc(m.il ? `${HLONG[h]}: with him minus without him (an IL spot can't hold a free agent)` : `${HLONG[h]}: with him minus with ${rep.name} in his place`)}"><span class="v ${cls(B,m.total)}">${fv(B,m.total)}</span>${m.il?`<span class="sub2">IL</span>`:""}</td><td class="l csd">${cstrip(B, m.per, lab, m.il ? `${HL[h]}: ${r.name} against not having him` : `${HL[h]}: ${r.name} over ${rep.name}`, ck)}</td>`; };
-  $("roster").innerHTML = `<thead><tr>${th("ro","slot","Slot","l")}${th("ro","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(x=>th("ro",x,HL[x],"hcol")).join("")}${V?th("ro","vsfa",`<span title="${esc(rep?`what he gives you over ${rep.name}, the best free-agent pickup, ${HLONG[h].toLowerCase()}: change in expected categories won`:"")}">Over FA</span>`,"hcol")+cstripHead(B, "ro", lab, rep ? `each category: points of ${HLONG[h].toLowerCase()} odds he gives you over ${rep.name}; click a category to sort` : ""):""}${gl?GL_TH:""}</tr></thead><tbody>${
+  $("roster").innerHTML = `<thead><tr>${th("ro","slot","Slot","l")}${th("ro","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(x=>th("ro",x,HL[x],"hcol")).join("")}${V?th("ro","vsfa",sit ? `<span title="sit-start this week: what starting him on his game nights adds over benching him, in expected categories won">Start</span>` : `<span title="${esc(rep?`what he gives you over ${rep.name}, the best free-agent pickup, ${HLONG[h].toLowerCase()}: change in expected categories won`:"")}">Over FA</span>`,"hcol")+cstripHead(B, "ro", lab, sit ? "each category: points of this week's odds from starting him over benching him; click a category to sort" : rep ? `each category: points of ${HLONG[h].toLowerCase()} odds he gives you over ${rep.name}; click a category to sort` : ""):""}${gl?GL_TH:""}</tr></thead><tbody>${
     rows.map(r=>`<tr data-pick="drop:${esc(r.key)}" class="pick${B.onIL(r)?" il":""}${PICK.drop.includes(r.key)?" picked":""}"><td class="slotc">${esc(r.slot||"")}</td>${nameCell(r)}${daysCell(B,r,true)}${SB.HORIZONS.map(x=>hv(B,r,x,"ro")).join("")}${vsCells(r)}${gl?glCell(B,r):""}</tr>`).join("")}</tbody>`;
 }
 function poolOf(B){
