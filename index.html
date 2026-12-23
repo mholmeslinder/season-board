@@ -2413,6 +2413,7 @@ const oddsLabel = p => p==null ? "—" : p<0.05 ? "unlikely" : p>0.95 ? "likely"
    likely starts (at least half his chance of playing); sat = days he likely sits for a full lineup. */
 function dailyStarts(players, nSlots, oldRule){
   const out = new Map(players.map(p=>[p.key, {n:0, eff:0, q:0, sat:[]}]));
+  out.days = new Map();   /* night -> {n: players with a game, cap: most the slots can hold} (Dec 23: full-lineup nights) */
   const byDay = new Map();
   for (const p of players) for (const g of p.games){ if (!byDay.has(g.d)) byDay.set(g.d, []); byDay.get(g.d).push({p, g}); }
   for (const d of [...byDay.keys()].sort()){
@@ -2431,6 +2432,7 @@ function dailyStarts(players, nSlots, oldRule){
       continue;
     }
     let cap = 0; all.forEach((x,u)=>{ if (tryAssign(u, new Array(nSlots).fill(false))) cap++; });
+    out.days.set(d, {n: all.length, cap});
     let dist = [1];   // chance that k of the players ranked above play
     all.forEach((x,u)=>{
       const o = out.get(x.p.key), w = x.g.w;
@@ -2879,11 +2881,11 @@ function computeBoard(league, snap, opts){
      active player (the drop a manager makes when he's back), so he adds only what he gives over that player. A
      healthy player parked on IL (an Out tag that has lapsed) counts the same way: his owner has to activate him before
      his next move, so he is worth what he gives over the weakest active player, never nothing. */
-  function rosPlan(rows){
+  function rosPlan(rows, prio){
     if (opts.rosIL==="all") return {plus: rows.filter(r=>r.x).map(r=>({r, g:r.rosInfo.weekly})), minus: []};   /* the rule before Dec 22, for tests */
     const act = rows.filter(r=>r.x && !onIL(r)), plus = act.map(r=>({r, g:r.rosInfo.weekly})), minus = [];
     const back = rows.filter(r=>r.x && onIL(r)).sort((a,b)=>b.val1-a.val1);
-    const pool = act.slice().sort((a,b)=>a.val1-b.val1);
+    const pool = act.filter(r=>r.key!==prio).sort((a,b)=>a.val1-b.val1);
     let free = Math.max(0, league.size - act.length);   /* an open roster spot takes a return with no drop */
     for (const r of back){
       if (free > 0){ free--; plus.push({r, g:r.rosInfo.weekly}); continue; }
@@ -2897,8 +2899,8 @@ function computeBoard(league, snap, opts){
   /* per-team volume rate (opts.vol, team -> factor): how many more or fewer shots the team gets in than the model
      expects from its roster (lineups, streaming, IL use). Scales the projected part only, never banked stats. */
   const volOf = t => (opts.vol && t!=null && opts.vol[t]) || 1;
-  function teamWeek(rows, h, force, team){
-    const T = teamWeek0(rows, h, force, team), f = volOf(team);
+  function teamWeek(rows, h, force, team, prio){
+    const T = teamWeek0(rows, h, force, team, prio), f = volOf(team);
     if (f===1) return T;
     return {v: M.add(M.zero(), T.v, f), fp: T.fp*f, st: T.st, vol: f};
   }
@@ -2907,10 +2909,10 @@ function computeBoard(league, snap, opts){
      a manager makes to activate him. He only comes back if he's better than that player. back: key -> first day;
      cut: key -> day he's gone; cutFor: key -> the returning player's key. Before Dec 22 IL players counted nothing all week. */
   const IL_BACK = 0.3;
-  function ilBack(rows, h){
+  function ilBack(rows, h, prio){
     const back = new Map(), cut = new Map(), cutFor = new Map();
     if (opts.rosIL==="all" || h==="ros") return {back, cut, cutFor};
-    const act = rows.filter(r=>r.x && !onIL(r)), pool = act.slice().sort((a,b)=>(a.val1||0)-(b.val1||0));
+    const act = rows.filter(r=>r.x && !onIL(r)), pool = act.filter(r=>r.key!==prio).sort((a,b)=>(a.val1||0)-(b.val1||0));
     let free = Math.max(0, league.size - act.length);   /* an open roster spot takes a return with no drop */
     for (const r of rows.filter(r=>r.x && onIL(r)).sort((a,b)=>(b.val1||0)-(a.val1||0))){
       const first = (r.g[h]||[]).find(g=>g.prob>=IL_BACK); if (!first) continue;   /* a 10% chance isn't worth a drop */
@@ -2929,10 +2931,12 @@ function computeBoard(league, snap, opts){
       return out; }
     return ilBack(mine, h);
   }
-  function teamWeek0(rows, h, force, team){
+  /* prio (Dec 23, Matt: "we need the numbers of what would happen if Tobias Harris were used"): that player goes first in
+     each night's lineup and is never the one dropped for an IL return, so his number is what he does when he plays */
+  function teamWeek0(rows, h, force, team, prio){
     if (h==="ros"){
       /* active players at their expected games, injured IL players from their return (see rosPlan); daily overlap ignored */
-      let v = M.zero(), fp = 0; const RP = rosPlan(rows);
+      let v = M.zero(), fp = 0; const RP = rosPlan(rows, prio);
       for (const {r, g} of RP.plus){ if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, g, 0, r.x.tau)); fp += r.x.fp*g; }
       for (const {r, g} of RP.minus){ if (!pts) M.add(v, M.playerVec(r.x.pg, r.x.L, g, 0, r.x.tau), -1); fp -= r.x.fp*g; }
       for (const f of refill(rows, h, force, team)){ if (!pts) M.add(v, M.playerVec(REP.pg, REP.L, f.g, 0, REP.tau)); fp += REP.fp*f.g; }
@@ -2942,9 +2946,9 @@ function computeBoard(league, snap, opts){
     /* IL returns, day by day (same idea as rosPlan): a player in an IL slot comes into the lineup from his first game he's
        likely to play, and from that day your weakest active player is gone (the drop a manager makes to activate him).
        He only comes back if he's better than that player. Before Dec 22 IL players counted nothing all week. */
-    const {back, cut} = ilBack(rows, h);
+    const {back, cut} = ilBack(rows, h, prio);
     const ret = rows.filter(r=>back.has(r.key));
-    const ps = act.concat(ret).map(r=>({key:r.key, val:r.val1, fit:r._fit||(r._fit=fitOf(r)),
+    const ps = act.concat(ret).map(r=>({key:r.key, val: r.key===prio ? 1e9 : r.val1, fit:r._fit||(r._fit=fitOf(r)),
       games:r.g[h].filter(g=>(!back.has(r.key) || g.d>=back.get(r.key)) && (!cut.has(r.key) || g.d<cut.get(r.key)))
         .map(g=>({d:g.d, w: force && force[r.key]!=null ? force[r.key] : g.prob})).filter(g=>g.w>0)}));
     const reps = refill(rows, h, force, team, cut);
@@ -2971,8 +2975,8 @@ function computeBoard(league, snap, opts){
     let oppVs = fieldW.map(x=>x.v);
     /* opts.avgTeam (backtest experiments, Dec 22): with no real opponent, score against one league-average team */
     if (opts.avgTeam && !oppT && oppVs.length){ const a = M.zero(); for (const x of oppVs) M.add(a, x, 1/oppVs.length); oppVs = [a]; }
-    const score = rows => {
-      const T = teamWeek(rows, h, null, me), v = M.add(T.v, M.bankVec(bankMe[h])), fp = T.fp + fpOf(bankMe[h]);
+    const score = (rows, prio) => {
+      const T = teamWeek(rows, h, null, me, prio), v = M.add(T.v, M.bankVec(bankMe[h])), fp = T.fp + fpOf(bankMe[h]);
       if (pts) return {score: fp, fp, v, st:T.st};
       const p = M.vsField(v, oppVs);
       return {score: M.sumCats(p), probs:p, v, st:T.st, fp};
@@ -3002,6 +3006,9 @@ function computeBoard(league, snap, opts){
     for (const h of HORIZONS){
       const B = H[h].base.score, without = H[h].score(mine.filter(x=>x.key!==r.key)).score;
       r.val[h] = (h!=="ros" && onIL(r)) ? 0 : B - without;
+      /* as used (Dec 23): with him in the lineup for his games, minus without him. The lineup's own pick stays in val. */
+      r.asUsed = r.asUsed || {};
+      r.asUsed[h] = onIL(r) ? r.val[h] : H[h].score(mine, r.key).score - without;
       if (r.ifBack && h!=="ros" && !onIL(r)) r.ifBack[h] = H[h].scoreForce(mine, {[r.key]:1}) - without;
       if (r.ifBack && onIL(r) && h!=="ros"){
         /* back from IL: he'd take an active spot, so someone has to go (or a spot is open) */
@@ -3015,7 +3022,9 @@ function computeBoard(league, snap, opts){
     for (const h of ["week","next"]){
       const g = r.g[h]; r.starts = r.starts || {};
       const s = H[h].base.st && H[h].base.st.get(r.key);
-      r.starts[h] = {n: s ? s.n : 0, of: onIL(r) ? 0 : g.filter(x=>x.prob>0).length, sat: s ? s.sat : []};
+      const DY = H[h].base.st && H[h].base.st.days;
+      r.starts[h] = {n: s ? s.n : 0, of: onIL(r) ? 0 : g.filter(x=>x.prob>0).length, sat: s ? s.sat : [],
+        full: onIL(r) || !DY ? 0 : g.filter(x=>x.prob>0 && DY.get(x.d) && DY.get(x.d).n > DY.get(x.d).cap).length};
     }
   }
 
@@ -3199,9 +3208,9 @@ function computeBoard(league, snap, opts){
     return {weeks: out, lastWeek, inferred,
       why: lastWeek ? null : "The league settings don't give the last regular-season week, so the schedule stops at the weeks the pull knows."};
   }
-  function vs(rows, spec, team){
+  function vs(rows, spec, team, prio){
     team = team || me; spec = spec || {field:true};
-    const v = teamWeek(rows || teams[team], "ros", null, team).v;
+    const v = teamWeek(rows || teams[team], "ros", null, team, prio).v;
     const others = Object.keys(teams).filter(t=>t!==team), per = {};
     for (const t of others){ const p = M.winProbs(v, avgWeek(t)); per[t] = {probs:p, score:M.sumCats(p)}; }
     const avgTeam = M.zero(); for (const t of others) M.add(avgTeam, avgWeek(t), 1/others.length);
@@ -3635,8 +3644,9 @@ function computeBoard(league, snap, opts){
   function vsBestFA(h){
     if (pts) return null;
     if (VSFA[h]) return VSFA[h];
-    const rep = bestFA(), base = H[h].base, out = new Map();
+    const rep = bestFA(), out = new Map();
     for (const r of mine) if (r.x){
+      const base = onIL(r) ? H[h].base : H[h].score(mine, r.key);   /* him as used (Dec 23) */
       const il = onIL(r), rows = mine.filter(x=>x.key!==r.key).concat(il || !rep ? [] : [asBN(rep)]), E = H[h].score(rows);
       out.set(r.key, {total: base.score - E.score, il, per: Object.fromEntries(league.cats.map(c=>[c.key, (base.probs[c.key] - E.probs[c.key])*100]))});
     }
@@ -3648,8 +3658,9 @@ function computeBoard(league, snap, opts){
   function vsBestFAvs(spec){
     if (pts) return null;
     const sk = JSON.stringify(spec||{field:true}); if (VSFAS.has(sk)) return VSFAS.get(sk);
-    const rep = bestFA(), base = vs(mine, spec), out = new Map();
+    const rep = bestFA(), out = new Map();
     for (const r of mine) if (r.x){
+      const base = vs(mine, spec, me, onIL(r) ? undefined : r.key);
       const il = onIL(r), rows = mine.filter(x=>x.key!==r.key).concat(il || !rep ? [] : [asBN(rep)]), E = vs(rows, spec);
       out.set(r.key, {total: base.score - E.score, il, per: Object.fromEntries(league.cats.map(c=>[c.key, (base.probs[c.key] - E.probs[c.key])*100]))});
     }
@@ -5150,14 +5161,17 @@ function ilNote(B, r, h){
   return "";
 }
 function hv(B, r, h, kind){
-  const v = r.val[h], sub = [];
+  const asU = kind==="ro" && r.asUsed && r.asUsed[h]!=null && !B.onIL(r), v = asU ? r.asUsed[h] : r.val[h], sub = [];
   if (kind==="ro"){ const n = ilNote(B, r, h); if (n) sub.push(n); }
   if (kind==="fa" && r.drop[h] && !r.pinned) sub.push(`<span class="sub2">for ${esc(last(r.drop[h]))}</span>`);
   if (r.ifBack && r.ifBack[h]!=null) sub.push(`<span class="sub2 back" title="value if he were playing">if back ${fv(B,r.ifBack[h])}${r.ifBackDrop&&kind!=="fa"?` (for ${esc(last(r.ifBackDrop))})`:""}</span>`);
   if (kind==="ro" && r.carry && !r.carry.ilSlot && r.carry[h]!=null) sub.push(`<span class="sub2 cost" title="what his roster spot would be worth with the best free agent in it${r.carry.with?` (this week: ${esc(r.carry.with)})`:""}">spot ${fv(B,r.carry[h])}</span>`);
   if (h==="ros") sub.push(`<span class="sub2" title="${esc(r.rosInfo.src==="box scores" ? `games left the board expects, from how often he's played so far (${r.rosInfo.lo}–${r.rosInfo.hi}; Yahoo projects ${r.rosInfo.yahoo})` : r.rosInfo.src==="you" ? "games left you set" : "Yahoo's projected games left")}">~${r.rosInfo.gp} gp</span>`);
+  else if (kind==="ro" && !B.onIL(r) && r.starts && r.starts[h]){ const st = r.starts[h];
+    sub.push(`<span class="sub2" title="${esc(`${st.of} game${st.of===1?"":"s"} ${HLONG[h].toLowerCase()}; ${st.full} on nights when more of your players play than your lineup holds, where someone sits`)}">${st.of} g${st.full?` · ${st.full} on full nights`:""}</span>`); }
   else if (h==="next") sub.push(B.onIL(r) ? `<span class="sub2" title="in an IL slot, so none of his games count until you move him to an active slot">IL · ${(r.g.next||[]).length} g</span>` : `<span class="sub2">${r.starts[h].of} g</span>`);
-  const title = kind==="fa" ? (r.drop[h] ? `${r.pinned?"your swap":"best swap"}: add ${r.name}, drop ${r.drop[h]}` : "plain add into an open spot") : "with him minus without him (spot left empty)";
+  if (asU && Math.abs(r.asUsed[h]-r.val[h]) >= 0.005) sub.push(`<span class="sub2 cost" title="${esc(`the board's own lineup: ${r.name} ${fv(B,r.val[h])}, because ${ilOf(B,h) && ilOf(B,h).cut.has(r.key) ? "it drops him for an IL return" : "it sits him on some full nights"}`)}">lineup ${fv(B,r.val[h])}</span>`);
+  const title = kind==="ro" && asU ? `${r.name} as used: in your lineup for his games (first on full nights, and if someone has to go for an IL return, it isn't him), minus without him` : kind==="fa" ? (r.drop[h] ? `${r.pinned?"your swap":"best swap"}: add ${r.name}, drop ${r.drop[h]}` : "plain add into an open spot") : "with him minus without him (spot left empty)";
   return `<td class="hv" title="${esc(title)}"><span class="v ${cls(B,v)}">${fv(B,v)}</span>${sub.join("")}</td>`;
 }
 function daysCell(B, r, mini){
@@ -5189,7 +5203,7 @@ function sorter(B, kind){
   const {k, d} = S.sort[kind];
   const V = kind==="ro" && (k==="vsfa" || k.startsWith("c:")) && !B.pts ? rosterV(B) : null;
   const vs = r => { const m = V && V.map.get(r.key); return !m ? -1e9 : k==="vsfa" ? m.total : m.per[k.slice(2)]; };
-  const g = r => k==="name" ? r.name : k==="slot" ? SLOT_RANK(B, r.slot) : V ? vs(r) : r.val[k] ?? -1e9;
+  const g = r => k==="name" ? r.name : k==="slot" ? SLOT_RANK(B, r.slot) : V ? vs(r) : (kind==="ro" && r.asUsed && !B.onIL(r) ? r.asUsed[k] : r.val[k]) ?? -1e9;
   return (a,b) => { const x=g(a), y=g(b); return (x>y?1:x<y?-1:0)*d; };
 }
 const th = (kind, k, label, c) => { const on = S.sort[kind].k===k; return `<th class="${c||""}${on?" on":""}" data-sort="${kind}:${k}">${label}${on?(S.sort[kind].d>0?" ↑":" ↓"):""}</th>`; };
@@ -5203,7 +5217,7 @@ function renderRoster(B){
   const HLONG = {week:"This week", next:"Next week", ros: sp && !sp.field ? `Rest of season against ${oppName(B)}` : "Rest of season"};
   if (S.sort.ro.k.startsWith("c:") && !(V && catOf(B, S.sort.ro.k.slice(2)))) S.sort.ro = {k:"slot", d:1};
   const rows = B.mine.slice().sort(sorter(B,"ro")), gl = S.tab==="players", ck = S.sort.ro.k.startsWith("c:") ? S.sort.ro.k.slice(2) : null;
-  $("roster-note").textContent = `${B.mine.length} players · ${B.pts?"projected points":"expected cats"} he adds` + (rep ? ` · the strip and Over FA: what he gives you over ${rep.name}, the best free-agent pickup (rest of season), in ${HLONG[h].toLowerCase()} odds; IL players against not having him` : "");
+  $("roster-note").textContent = `${B.mine.length} players · ${B.pts?"projected points":"expected cats"} he adds as used (in your lineup for his games; "lineup" under a number is what the board's own lineup gets from him when that differs)` + (rep ? ` · the strip and Over FA: what he gives you over ${rep.name}, the best free-agent pickup (rest of season), in ${HLONG[h].toLowerCase()} odds; IL players against not having him` : "");
   const vsCells = r => { if (!V) return ""; const m = V.map.get(r.key);
     if (!m) return `<td class="hv"></td><td class="l csd"></td>`;
     return `<td class="hv" title="${esc(m.il ? `${HLONG[h]}: with him minus without him (an IL spot can't hold a free agent)` : `${HLONG[h]}: with him minus with ${rep.name} in his place`)}"><span class="v ${cls(B,m.total)}">${fv(B,m.total)}</span>${m.il?`<span class="sub2">IL</span>`:""}</td><td class="l csd">${cstrip(B, m.per, lab, m.il ? `${HL[h]}: ${r.name} against not having him` : `${HL[h]}: ${r.name} over ${rep.name}`, ck)}</td>`; };
