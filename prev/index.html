@@ -753,7 +753,7 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
   </div>
   <div id="rosterwrap">
   <section class="panel" data-pane="week" id="rosterpanel">
-      <div class="panel-head"><h2>My roster</h2><span class="note" id="roster-note"></span></div>
+      <div class="panel-head"><h2>My roster</h2><select id="tonightday" hidden title="the night the sit-start column shows (default tonight), or the whole week"></select><span class="note" id="roster-note"></span></div>
       <div class="tblwrap"><table class="st" id="roster"></table></div>
     </section>
   </div>
@@ -3690,6 +3690,34 @@ function computeBoard(league, snap, opts){
     }
     return (SITS = {rep:null, map, sit:true});
   }
+  /* tonight (Dec 23, Matt: status "is a binary ... we get the chance to sit or start somebody typically based on that
+     news"): for one night d, what starting a player that night adds over benching him that night, in this week's
+     expected categories won, the rest of his week the same. You make the call after the night's news, so that night
+     every game counts as played, his own included whatever his tag, except a teammate tagged Out. Later nights keep their
+     play chances. An IL-slot player is counted as used, with no one dropped for him. next: who loses the most of that
+     night's game when he starts (his next man up, or the player he'd push out). */
+  const TONIGHT = new Map();
+  function tonight(d){
+    if (pts) return null;
+    const days = (H.week.days||[]).filter(x=>x>=today && mine.some(r=>(r.g.week||[]).some(g=>g.d===x)));
+    if (!days.includes(d)) d = days[0] || null;
+    if (!d) return {d:null, days, map:new Map(), sit:true, tonight:true, rep:null};
+    if (TONIGHT.has(d)) return TONIGHT.get(d);
+    const night = (x, self) => Object.assign({}, x, {g:Object.assign({}, x.g, {week:(x.g.week||[]).map(g=>g.d===d ? Object.assign({}, g, {prob: self || !x.out ? 1 : 0}) : g)})});
+    const map = new Map();
+    for (const r of mine) if (r.x){
+      if (!(r.g.week||[]).some(g=>g.d===d)){ map.set(r.key, {total:null, per:null, il:onIL(r), game:false}); continue; }
+      const R = ilUsedRows(mine, r).map(x=>night(x, x.key===r.key)), me0 = R.find(x=>x.key===r.key);
+      const A = Object.assign({}, me0, {key:r.key+"#night", g:Object.assign({}, me0.g, {week:me0.g.week.filter(g=>g.d===d)})});
+      const Bk = Object.assign({}, me0, {g:Object.assign({}, me0.g, {week:me0.g.week.filter(g=>g.d!==d)})});
+      const others = R.filter(x=>x.key!==r.key), U = H.week.score(others.concat([A, Bk]), A.key), Z = H.week.score(others.concat([Bk]));
+      let nx = null, gain = 0.01;
+      for (const o of others){ const a = U.st && U.st.get(o.key), b = Z.st && Z.st.get(o.key); if (a && b && b.eff - a.eff > gain){ gain = b.eff - a.eff; nx = o; } }
+      map.set(r.key, {total: U.score - Z.score, il:onIL(r), game:true, out:!!r.out, next: nx ? nx.name : null,
+        per: Object.fromEntries(league.cats.map(c=>[c.key, (U.probs[c.key] - Z.probs[c.key])*100]))});
+    }
+    const res = {d, days, map, sit:true, tonight:true, rep:null}; TONIGHT.set(d, res); return res;
+  }
   const VSFAS = new Map();
   function vsBestFAvs(spec){
     if (pts) return null;
@@ -3703,7 +3731,7 @@ function computeBoard(league, snap, opts){
     const res = {rep, map:out}; VSFAS.set(sk, res); return res;
   }
 
-  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vsBestFAvs, sitStart, ilMoves, vs, vsMove, vsBand, schedule, avgWeek, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
+  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vsBestFAvs, sitStart, tonight, ilMoves, vs, vsMove, vsBand, schedule, avgWeek, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
     suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, MINE_MIN, collapseIdeas, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
@@ -4495,6 +4523,7 @@ $("srcsel").addEventListener("change", e=>{ S.source = e.target.value; save(); r
 $("inctoday").addEventListener("change", e=>{ S.incToday = e.target.checked; save(); refresh(); });
 $("hideout").addEventListener("change", e=>{ S.hideOut = e.target.checked; save(); render(); });
 $("hidew").addEventListener("change", e=>{ S.hideW = e.target.checked; save(); render(); });
+$("tonightday").addEventListener("change", e=>{ TDAY = e.target.value || null; render(); });
 $("pinsel").addEventListener("change", e=>{ S.pin = S.pin || {}; if (e.target.value) S.pin[S.cur] = e.target.value; else delete S.pin[S.cur]; save(); render(); mirrorSoon(); });
 document.addEventListener("change", e=>{ if (e.target && e.target.id==="oppteam"){ if (e.target.value) setOpp("team:"+e.target.value); return; }
   if (e.target && e.target.id==="dockdrop"){ PICK.drop = e.target.value ? [e.target.value] : []; render(); mirrorSoon(); } });
@@ -5238,7 +5267,7 @@ const SLOT_RANK = (B, s) => { const i = B.league.slots.indexOf(s); return i>=0 ?
 function sorter(B, kind){
   const {k, d} = S.sort[kind];
   const V = kind==="ro" && (k==="vsfa" || k.startsWith("c:")) && !B.pts ? rosterV(B) : null;
-  const vs = r => { const m = V && V.map.get(r.key); return !m ? -1e9 : k==="vsfa" ? m.total : m.per[k.slice(2)]; };
+  const vs = r => { const m = V && V.map.get(r.key); return !m || m.total==null ? -1e9 : k==="vsfa" ? m.total : m.per[k.slice(2)]; };
   const g = r => k==="name" ? r.name : k==="slot" ? SLOT_RANK(B, r.slot) : V ? vs(r) : (kind==="ro" && k==="week" && B.sitStart ? B.sitStart().map.get(r.key).total : kind==="ro" && r.asUsed ? r.asUsed[k] : r.val[k]) ?? -1e9;
   return (a,b) => { const x=g(a), y=g(b); return (x>y?1:x<y?-1:0)*d; };
 }
@@ -5248,20 +5277,34 @@ const GL_TH = `<th class="hcol" title="games left this season: the board's numbe
 /* each of your players over the best free agent, against the opponent picked above the tabs */
 function rosterV(B){ if (B.pts) return null; const sp = oppSpec(); if (sp && !sp.field) return B.vsBestFAvs(sp);
   const h = SB.HORIZONS.includes(S.bh) ? S.bh : "week";
-  return h==="week" && B.sitStart ? B.sitStart() : B.vsBestFA(h); }   /* Dec 23 (Matt): this week is sit-start; next week and the season stay over the best free agent */
+  if (h==="week" && B.tonight && TDAY!=="week"){ const T = B.tonight(TDAY); if (T && T.d) return T; }
+  return h==="week" && B.sitStart ? B.sitStart() : B.vsBestFA(h); }
+const NIGHT_NOTE = (B, V) => `${V.d===B.today?"Tonight":dow(V.d)} and its strip: what starting him that night adds over benching him that night (the rest of his week the same), with him and your other players counted as playing that night, since you decide after the news; "over X" is who loses that game; This wk: the same over his whole week`;
+let TDAY = null;   /* the night the Tonight column shows: null = the first night left this week with your games (today), "week" = the whole week; not saved */   /* Dec 23 (Matt): this week is sit-start; next week and the season stay over the best free agent */
 function renderRoster(B){
   const h = SB.HORIZONS.includes(S.bh) ? S.bh : "week", sp = B.pts ? null : oppSpec();
   const V = rosterV(B), rep = V && V.rep, lab = S.planLabels && V ? labelsFor(B, h) : null;
   const HLONG = {week:"This week", next:"Next week", ros: sp && !sp.field ? `Rest of season against ${oppName(B)}` : "Rest of season"};
   if (S.sort.ro.k.startsWith("c:") && !(V && catOf(B, S.sort.ro.k.slice(2)))) S.sort.ro = {k:"slot", d:1};
   const rows = B.mine.slice().sort(sorter(B,"ro")), gl = S.tab==="players", ck = S.sort.ro.k.startsWith("c:") ? S.sort.ro.k.slice(2) : null;
-  const sit = V && V.sit;
-  $("roster-note").textContent = `${B.mine.length} players · ${B.pts?"projected points":"expected cats"} he adds as used (in your lineup for his games; "lineup" under a number is what the board's own lineup gets from him when that differs)` + (sit ? " · This wk, Start and the strip: sit-start, what starting him on his game nights adds over benching him (on a full night your next man up plays instead; on other nights nobody does), in this week's odds" : rep ? ` · the strip and Over FA: what he gives you over ${rep.name}, the best free-agent pickup (rest of season), in ${HLONG[h].toLowerCase()} odds` : "") + " · IL-slot players count as if used, from their own games, with no one dropped for them";
+  const sit = V && V.sit, ton = V && V.tonight;
+  const tsel = $("tonightday");
+  if (tsel){ const T = !B.pts && h==="week" && B.tonight && !(sp && !sp.field) ? B.tonight(TDAY==="week" ? null : TDAY) : null;
+    tsel.hidden = !(T && T.days.length);
+    if (T && T.days.length) tsel.innerHTML = T.days.map((d,i)=>`<option value="${esc(d)}"${ton && V.d===d ? " selected":""}>${i===0 && d===B.today ? "Tonight" : dow(d)+" "+d.slice(5).replace("-","/")}</option>`).join("") + `<option value="week"${!ton?" selected":""}>Whole week</option>`; }
+  $("roster-note").textContent = `${B.mine.length} players · ${B.pts?"projected points":"expected cats"} he adds as used (in your lineup for his games; "lineup" under a number is what the board's own lineup gets from him when that differs)` + (ton ? ` · ${NIGHT_NOTE(B, V)}` : "") + (sit && !ton ? " · This wk, Start and the strip: sit-start, what starting him on his game nights adds over benching him (on a full night your next man up plays instead; on other nights nobody does), in this week's odds" : rep ? ` · the strip and Over FA: what he gives you over ${rep.name}, the best free-agent pickup (rest of season), in ${HLONG[h].toLowerCase()} odds` : "") + " · IL-slot players count as if used, from their own games, with no one dropped for them";
+  const NIGHT = ton ? (V.d===B.today ? "Tonight" : dow(V.d)) : "";
   const vsCells = r => { if (!V) return ""; const m = V.map.get(r.key);
     if (!m) return `<td class="hv"></td><td class="l csd"></td>`;
+    if (ton){
+      if (!m.game) return `<td class="hv" title="${esc(`${r.name} has no game ${NIGHT==="Tonight"?"tonight":"on "+NIGHT}`)}"><span class="sub2">no game</span></td><td class="l csd"></td>`;
+      const lb = m.out ? "out: if he played" : r.status ? (r.status==="Q" ? "questionable" : r.status==="GTD" ? "game-time decision" : r.status==="D" ? "doubtful" : r.status) : m.il ? "healthy, IL slot" : "";
+      const nxt = m.next ? `<span class="sub2" title="${esc(`starting ${r.name} ${NIGHT==="Tonight"?"tonight":"on "+NIGHT} takes that game from ${m.next}`)}">over ${esc(last(m.next))}</span>` : `<span class="sub2" title="room in your lineup that night, so nobody sits for him">open slot</span>`;
+      return `<td class="hv" title="${esc(`${NIGHT}: ${r.name} started minus benched that night, counted as playing (you decide after the news); the rest of his week the same${m.il?"; in an IL slot, counted as if moved to an active spot, with no one dropped":""}`)}"><span class="v ${cls(B,m.total)}">${fv(B,m.total)}</span>${lb?`<span class="sub2${m.out?" cost":""}">${esc(lb)}</span>`:""}${nxt}</td><td class="l csd">${cstrip(B, m.per, lab, `${NIGHT}: ${r.name} started over benched`, ck)}</td>`;
+    }
     if (sit) return `<td class="hv" title="${esc(`This week: ${r.name} started on his game nights minus benched (your next man up plays on full nights)${m.il?"; in an IL slot, counted as if you'd moved him to an active spot, with no one dropped":""}`)}"><span class="v ${cls(B,m.total)}">${fv(B,m.total)}</span>${m.il?`<span class="sub2">if used</span>`:""}</td><td class="l csd">${cstrip(B, m.per, lab, `This wk: ${r.name} started over benched`, ck)}</td>`;
     return `<td class="hv" title="${esc(`${HLONG[h]}: with him${m.il?" (if used, no one dropped)":""} minus with ${rep.name} in his place`)}"><span class="v ${cls(B,m.total)}">${fv(B,m.total)}</span>${m.il?`<span class="sub2">if used</span>`:""}</td><td class="l csd">${cstrip(B, m.per, lab, `${HL[h]}: ${r.name} over ${rep.name}`, ck)}</td>`; };
-  $("roster").innerHTML = `<thead><tr>${th("ro","slot","Slot","l")}${th("ro","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(x=>th("ro",x,HL[x],"hcol")).join("")}${V?th("ro","vsfa",sit ? `<span title="sit-start this week: what starting him on his game nights adds over benching him, in expected categories won">Start</span>` : `<span title="${esc(rep?`what he gives you over ${rep.name}, the best free-agent pickup, ${HLONG[h].toLowerCase()}: change in expected categories won`:"")}">Over FA</span>`,"hcol")+cstripHead(B, "ro", lab, sit ? "each category: points of this week's odds from starting him over benching him; click a category to sort" : rep ? `each category: points of ${HLONG[h].toLowerCase()} odds he gives you over ${rep.name}; click a category to sort` : ""):""}${gl?GL_TH:""}</tr></thead><tbody>${
+  $("roster").innerHTML = `<thead><tr>${th("ro","slot","Slot","l")}${th("ro","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(x=>th("ro",x,HL[x],"hcol")).join("")}${V?th("ro","vsfa",ton ? `<span title="${esc(`${NIGHT}: what starting him that night adds over benching him that night, in this week's expected categories won; he counts as playing, since you decide after the news`)}">${esc(NIGHT)}</span>` : sit ? `<span title="sit-start this week: what starting him on his game nights adds over benching him, in expected categories won">Start</span>` : `<span title="${esc(rep?`what he gives you over ${rep.name}, the best free-agent pickup, ${HLONG[h].toLowerCase()}: change in expected categories won`:"")}">Over FA</span>`,"hcol")+cstripHead(B, "ro", lab, ton ? `each category: points of this week's odds from starting him ${NIGHT==="Tonight"?"tonight":"on "+NIGHT}; click a category to sort` : sit ? "each category: points of this week's odds from starting him over benching him; click a category to sort" : rep ? `each category: points of ${HLONG[h].toLowerCase()} odds he gives you over ${rep.name}; click a category to sort` : ""):""}${gl?GL_TH:""}</tr></thead><tbody>${
     rows.map(r=>`<tr data-pick="drop:${esc(r.key)}" class="pick${B.onIL(r)?" il":""}${PICK.drop.includes(r.key)?" picked":""}"><td class="slotc">${esc(r.slot||"")}</td>${nameCell(r)}${daysCell(B,r,true)}${SB.HORIZONS.map(x=>hv(B,r,x,"ro")).join("")}${vsCells(r)}${gl?glCell(B,r):""}</tr>`).join("")}</tbody>`;
 }
 function poolOf(B){
