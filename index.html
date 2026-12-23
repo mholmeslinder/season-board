@@ -4914,7 +4914,8 @@ function renderMatchup(B, MU, H, wi, lab){
     const l = lab ? lab.eff[m.key] : null, mineSet = l && !!lab.user[m.key], sl = l && lab.sug[m.key];
     const chip = l ? `<button class="wl ${l}${mineSet?" set":""}" data-wstrat="${esc(m.key)}" title="${esc(`This week plan: ${LBL[l]}${mineSet?" (your call)":" (the board's suggestion)"}. The board suggests ${sl?LBL[sl.label]:"?"}${sl&&sl.note?": "+sl.note:""}. Click to change.`)}">${LBL[l]}</button>` : "";
     const name = `<button class="catbtn" data-wantcat="${esc(m.key)}" title="${esc(S.tab==="players" && poolOf(B)==="FA" ? `sort free agents by what they add to ${c.label}` : `trades and pickups that raise ${c.label}`)}">${esc(c.label)}</button>`;
-    const now = `${fmtCat(c, m.nowMe)} – ${fmtCat(c, m.nowOpp)}`;
+    const fn = x => x==null ? "—" : m.ratio ? fmtCat(c, x) : String(Math.round(x));   /* banked counts are whole numbers */
+    const now = `${fn(m.nowMe)} – ${fn(m.nowOpp)}`;
     const mid = m.ratio
       ? `<span class="mr mono">you ${fmtCat(c,m.nowMe)} → <b>${fmtCat(c,pm)}</b></span><span class="mr mono">them ${fmtCat(c,m.nowOpp)} → <b>${fmtCat(c,m.projOpp)}</b></span>`
       : (()=>{ const mx = Math.max(pm, m.projOpp, m.nowMe||0, m.nowOpp||0); return bar(m.nowMe, pm, mx, "me") + bar(m.nowOpp, m.projOpp, mx, "op"); })();
