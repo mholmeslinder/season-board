@@ -456,7 +456,7 @@ table.mt tr.tot td{border-top:1px solid var(--rule-2); font-weight:500}
 .cs.head .cc{width:26px; box-sizing:border-box; margin:0; padding-left:0; padding-right:0}
 .cs.head.wide .cc{width:34px}
 .cw, .cw .cc, .cc, .nc{box-sizing:border-box}
-#unittabs{margin-left:6px}
+.unitsw{margin-left:0; flex:none} .dock .unitsw{display:inline-flex; margin-left:6px}
 .cc{position:relative; display:inline-block; width:26px; height:24px; background:var(--surface-2); border-radius:2px; flex:none}
 .cc::before{content:""; position:absolute; left:0; right:0; top:50%; height:1px; background:var(--rule-2)}
 .cc b{position:absolute; left:4px; right:4px}
@@ -666,9 +666,6 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
           <div class="tabs" role="group" aria-label="Horizon for the bars" id="bhtabs">
             <button data-bh="week" aria-pressed="true">This wk</button><button data-bh="next" aria-pressed="false">Next wk</button><button data-bh="ros" aria-pressed="false">ROS</button>
           </div>
-          <div class="tabs" role="group" aria-label="Numbers under the category strips" id="unittabs">
-            <button data-unit="game" aria-pressed="false" title="the numbers under each category: the stat difference per game between the players">Per game</button><button data-unit="week" aria-pressed="true" title="the numbers under each category: the change in your team's weekly total, counting games, chance of playing and lineup spots">Per week</button>
-          </div>
         </div>
         <div class="note catnote" id="cat-note"></div>
         <div class="bars" id="bars"></div>
@@ -704,6 +701,7 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
           <label class="chk" title="both teams' expected categories won go up, each judged on its own odds against the league, and you don't take more than about one point of league z; adds 2-for-2 trades"><input type="checkbox" id="ideafair"> only trades that help both sides</label>
           <label class="chk" id="ideafawrap"><input type="checkbox" id="ideafa" checked> include free agents</label>
           <input type="search" id="iq" placeholder="Search players…" autocomplete="off" spellcheck="false">
+          <span class="tabs unitsw" role="group" aria-label="Numbers under each category strip" id="unittabs2"><button data-unit="game" aria-pressed="false" title="the numbers under each category: the stat difference per game between the players coming in and going out">Per game</button><button data-unit="week" aria-pressed="true" title="the numbers under each category: the change in your team's total in an average week (this week or next week when that is picked)">Per week</button></span>
         </div>
       </section>
       <section class="panel" data-pane="trades" id="needpanel">
@@ -727,6 +725,7 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
       <section class="panel" data-pane="players" id="poolpanel">
         <div class="panel-head"><h2 id="pooltitle">Free agents</h2><h2 id="poolselwrap"><select class="poolsel" id="poolsel" aria-label="Players to show"></select></h2><span class="note" id="fa-note"></span></div>
         <div class="filters">
+          <span class="tabs unitsw" role="group" aria-label="Numbers under each category strip" id="unittabs"><button data-unit="game" aria-pressed="false" title="the numbers under each category: the stat difference per game between the players coming in and going out">Per game</button><button data-unit="week" aria-pressed="true" title="the numbers under each category: the change in your team's total in an average week (this week or next week when that is picked)">Per week</button></span>
           <div class="chips" id="poschips"></div>
           <label class="chk"><input type="checkbox" id="hideout" checked> hide out</label>
           <label class="chk"><input type="checkbox" id="hidew"> hide waivers</label>
@@ -4710,7 +4709,7 @@ function cstripHead(B, kind, labels, title, wide){
 function renderBars(B){
   if (!SB.HORIZONS.includes(S.bh)) S.bh = "week";
   if (S.unit!=="game") S.unit = "week";
-  document.querySelectorAll("#unittabs [data-unit]").forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.unit===S.unit)));
+  document.querySelectorAll(".unitsw [data-unit], #docksum [data-unit]").forEach(b=>b.setAttribute("aria-pressed", String(b.dataset.unit===S.unit)));
   const h = S.bh, ev = move(B), isR = h==="ros", sp = B.pts ? null : oppSpec();
   let H = B.H[h], wsp = null;
   if (sp && !sp.field){   /* rest of season against the pick: your average week scored with vs() */
@@ -4875,7 +4874,7 @@ function saveWarnings(){
 function renderMove(B, ev){
   const sum = $("docksum");
   $("dock").className = "dock" + (ev ? " has" : "");
-  if (!ev){ sum.innerHTML = `<span class="muted">No move loaded. Click a trade idea, a free agent or one of your players to see it on the bars.</span>`; return; }
+  if (!ev){ sum.innerHTML = `<span class="muted">No move loaded. Click a trade idea, a free agent or one of your players to see it here.</span>`; return; }
   const names = a => a.map(x=>esc(x.name)).join(", "), trade = ev.adds.some(a=>a.from);
   const head = [ev.adds.length ? `<b>Get</b> ${names(ev.adds)}${ev.partner?` from ${esc(ev.partner)}`:""}` : "", ev.adds.length && !trade && ev.drops.length<=1 ? dropPicker(B, ev) : ev.drops.length ? `<b>${trade?"Give":"Drop"}</b> ${names(ev.drops)}` : ""].filter(Boolean).join(" · ");
   const ec = x => ev.mine[x].after-ev.mine[x].before;   /* Dec 22: no plan number (his words: an "opaque metric"); the labels mark the strip instead */
@@ -4885,7 +4884,8 @@ function renderMove(B, ev){
     : [["week","This wk",ec("week")], ["next","Next wk",ec("next")], [sk, oppShort(sk), sv ? sv.gain : ec("ros")]].map(([o,l,d])=>`<button class="hz" data-opp="${esc(o)}" aria-pressed="${o===S.opp}" title="${esc(`score everything against ${oppName(B,o)}`)}">${esc(l)} <span class="${cls(B,d)}">${sg(B,d)}</span></button>`).join("");
   const h = S.bh, vm = sp && !sp.field ? vsm(B, pk.add, pk.drop, sp) : null;
   const strip = B.pts ? "" : cstrip(B, vm ? perOf(B, vm) : Object.fromEntries(B.league.cats.map(c=>[c.key, (ev.mine[h].probs[c.key]-B.H[h].base.probs[c.key])*100])), S.planLabels ? labelsFor(B, h) : null, sp ? oppShort(S.opp) : HL[h], null, moveNums(B, h, pk.add, pk.drop) || undefined);
-  sum.innerHTML = `<span class="mhead">${head}</span><span class="side"><span class="who">${B.pts?"Points":"Exp. cats"}</span>${hz}</span>${strip}<a href="#" data-clear="1">clear</a>`;
+  const usw = B.pts ? "" : `<span class="tabs unitsw" role="group" aria-label="Numbers under the strip"><button data-unit="game" aria-pressed="${S.unit==="game"}" title="the stat difference per game between the players coming in and going out">Per game</button><button data-unit="week" aria-pressed="${S.unit!=="game"}" title="the change in your team's total in an average week (this week or next week when that is picked)">Per week</button></span>`;
+  sum.innerHTML = `<span class="mhead">${head}</span><span class="side"><span class="who">${B.pts?"Points":"Exp. cats"}</span>${hz}</span>${strip}${usw}<a href="#" data-clear="1">clear</a>`;
 }
 
 /* pick who a free-agent pickup replaces: every player who can be dropped, with the board's best swap per horizon marked */
@@ -4973,9 +4973,9 @@ function renderBuilder(B, ev){
   $("bget").innerHTML = (B.teams[team]||[]).map(r=>{ const on = PICK.add.includes(r.key); return pchip(B, r, `data-pick="add:${esc(r.key)}"`, on, `Click to ${on?"take him out of":"add him to"} the trade.`); }).join("");
   $("bneeds").innerHTML = B.pts ? "" : `${esc(team)}, rest of season: ${needsLine(B, team)}`;
   const box = $("bresult"), fa = PICK.add.filter(k=>!B.teamOf.get(k));
-  if (!ev || !ev.adds.some(a=>a.from)){ box.innerHTML = `<div class="note bhint">${ev && fa.length ? "The move on the bars is a free-agent pickup; pick another team's players here to build a trade." : "Load a trade idea above, or pick players on both sides here. 2-for-1 and 2-for-2 work. The bars show what it does to each category."}</div>`; return; }
+  if (!ev || !ev.adds.some(a=>a.from)){ box.innerHTML = `<div class="note bhint">${ev && fa.length ? "The loaded move is a free-agent pickup; pick another team's players here to build a trade." : "Load a trade idea above, or pick players on both sides here. 2-for-1 and 2-for-2 work. Each player's per-game line and the change in each category show here."}</div>`; return; }
   const gives = ev.drops.map(d=>rowOf(B, d.key)), gets = ev.adds.map(a=>rowOf(B, a.key));
-  const lines = [`<div class="cats">Value (league z): you give <b>${zSum(gives).toFixed(1)}</b>, you get <b>${zSum(gets).toFixed(1)}</b>${ev.theirs ? ` · ${esc(ev.partner)} ${sg(B, ev.theirs.ros.after-ev.theirs.ros.before)} ${B.pts?"points a week":"expected cats"}` : ""}${B.pts ? "" : " · the bars show each category; switch them between this week, next week and rest of season"}</div>`];
+  const lines = [`<div class="cats">Value (league z): you give <b>${zSum(gives).toFixed(1)}</b>, you get <b>${zSum(gets).toFixed(1)}</b>${ev.theirs ? ` · ${esc(ev.partner)} ${sg(B, ev.theirs.ros.after-ev.theirs.ros.before)} ${B.pts?"points a week":"expected cats"}` : ""}</div>`];
   if (!B.pts){   /* each player's per-game line over the strip, and the trade in one line (Dec 22 wireframe) */
     const tk = tradeKey(), tsp = specOf(tk), vsTxt = tk==="field" ? "every team" : oppName(B, tk), pk = pickKeys(B);
     const vm = vsm(B, pk.add, pk.drop, tsp), bd = vsb(B, pk.add, pk.drop, tsp), lab = S.planLabels ? labelsFor(B, "ros") : null;
@@ -5196,7 +5196,8 @@ function renderFA(B){
   /* another team, every rostered player, or a points league: value per horizon */
   if (!/^(name|week|next|ros)$/.test(S.sort.fa.k)) S.sort.fa = {k:SB.HORIZONS.includes(S.bh)?S.bh:"week", d:-1};
   list.sort(sorter(B,"fa"));
-  $("fa-note").textContent = `${list.length} shown of ${src.length}` + (pool!=="FA" ? " · click their players to get, yours to give" + (pin ? ` · values swap out ${B.pinRow(pin).name} (your pick)` : "") + (pool!=="ALL" && !B.pts ? " · their ROS odds: " + needsLine(B, pool) : "") : B.openSpots && !pin ? ` · ${B.openSpots} open spot${B.openSpots>1?"s":""}: plain adds` : (pin ? ` · each value swaps out ${B.pinRow(pin).name} (your pick)` : " · roster full: each value is the best add/drop swap"));
+  const spx = oppSpec();
+  $("fa-note").textContent = `${list.length} shown of ${src.length}` + (pool!=="FA" && spx && !spx.field ? ` · these columns are this week, next week and rest of season against every team; the pick above the tabs scores the free-agent list` : "") + (pool!=="FA" ? " · click their players to get, yours to give" + (pin ? ` · values swap out ${B.pinRow(pin).name} (your pick)` : "") + (pool!=="ALL" && !B.pts ? " · their ROS odds: " + needsLine(B, pool) : "") : B.openSpots && !pin ? ` · ${B.openSpots} open spot${B.openSpots>1?"s":""}: plain adds` : (pin ? ` · each value swaps out ${B.pinRow(pin).name} (your pick)` : " · roster full: each value is the best add/drop swap"));
   const gl = S.tab==="players";
   $("fa").innerHTML = `<thead><tr>${th("fa","name","Player","l")}<th class="l">Days</th>${SB.HORIZONS.map(h=>th("fa",h,HL[h],"hcol")).join("")}${gl?GL_TH:""}</tr></thead><tbody>${
     list.slice(0,80).map(r=>`<tr data-pick="add:${esc(r.key)}" class="pick${PICK.add.includes(r.key)?" picked":""}">${nameCell(r)}${daysCell(B,r)}${SB.HORIZONS.map(h=>hv(B,r,h,"fa")).join("")}${gl?glCell(B,r):""}</tr>`).join("")}</tbody>`;
@@ -5252,7 +5253,7 @@ function renderFAList(B, list0, src){
   const g = r => s.k==="name" ? r.name : s.k==="plan" ? (r.fp ? r.fp.plan : -1e9) : ck ? (r.fx ? r.fx.per[ck].raw : -1e9) : (r.val[s.k] ?? -1e9);
   const list = list0.slice().sort((a,b)=>{ const x=g(a), y=g(b); return (x>y?1:x<y?-1:0)*s.d; });
   $("fa-note").textContent = `${list.length} shown of ${src.length} · ` + (pin ? `each add drops ${B.pinRow(pin).name} (your pick; change it next to the search box)` : B.openSpots ? `${B.openSpots} open spot${B.openSpots>1?"s":""}: plain adds` : `roster full: each row is one move (add him, drop that player); his best drop for ${HLONG[h].toLowerCase()} on top, the next best under it`)
-    + ` · This wk, Next wk, ROS: change in expected categories won for that move · the strip: each category's change in ${HLONG[h].toLowerCase()} odds (switch it above the bars) · click a row to load it onto the bars`;
+    + ` · This wk, Next wk, ROS: change in expected categories won for that move · the strip: each category's change in ${HLONG[h].toLowerCase()} odds (change it with the pick above the tabs) · click a row to load it`;
   const planCell = r => !r.fp ? `<td class="hv"><span class="zero">—</span></td>`
     : `<td class="hv" title="${esc(`${HLONG[h]} plan gain: ${r.fp.drop ? `add ${r.name}, drop ${r.fp.drop}` : "plain add into an open spot"}`)}"><span class="v ${ppc(r.fp.plan)}">${pp(r.fp.plan)}</span>${r.fp.drop&&!pin?`<span class="sub2">for ${esc(last(r.fp.drop))}</span>`:""}</td>`;
   const gl = r => { const f = G && G.get(r.key); return `<td class="hv">${f ? glInput(r, f.games)+`<span class="sub2">${f.games?`${f.games.lo}–${f.games.hi}${f.games.src==="you"?" · yours":""}`:""}</span>` : ""}</td>`; };
