@@ -612,7 +612,12 @@ table.needs tr.picked td.nm{font-weight:600}
 #boardwrap:not([data-tab="week"]){grid-template-columns:minmax(0,1fr)}
 #boardwrap:not([data-tab="week"]) .boardcol{display:none}
 /* Dec 23: the roster spans the whole width under the bars and the table of teams, so nothing scrolls sideways */
-#rosterpanel{grid-column:1 / -1; min-width:0}
+/* Dec 23: the roster sits after #boardwrap, not in it, so the sticky category panel (whose sticky area is #boardwrap) can
+   never slide over it */
+#rosterwrap{display:none; margin-top:12px; padding-bottom:64px; min-width:0}
+#boardwrap[data-tab="week"]:not([hidden]) ~ #rosterwrap{display:block}
+#boardwrap[data-tab="week"]{padding-bottom:0}
+#rosterwrap [data-pane]{display:block}
 #roster td.nm{min-width:220px; max-width:300px}
 .tblwrap{max-width:100%}
 .pline{font:400 10.5px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); white-space:normal}
@@ -736,6 +741,8 @@ table.mx th.mc{font:600 9px/1.4 "IBM Plex Mono",monospace; color:var(--ink-3); t
         <div class="tblwrap"><table class="st" id="fa"></table></div>
       </section>
     </div>
+  </div>
+  <div id="rosterwrap">
   <section class="panel" data-pane="week" id="rosterpanel">
       <div class="panel-head"><h2>My roster</h2><span class="note" id="roster-note"></span></div>
       <div class="tblwrap"><table class="st" id="roster"></table></div>
