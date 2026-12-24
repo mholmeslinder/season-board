@@ -433,6 +433,19 @@ table.mt tr.tot td{border-top:1px solid var(--rule-2); font-weight:500}
 #catpanel .panel-head{flex-wrap:wrap; gap:6px}
 #bhtabs button{white-space:nowrap}
 #bhtabs .pos,#bhtabs .neg,#bhtabs .zero{font-size:10.5px; font-weight:600}
+#bars .mrow{display:grid; grid-template-columns:104px 74px minmax(0,1fr) 58px; column-gap:8px; align-items:center; padding:4px 0; border-bottom:1px solid var(--rule); font-size:12px}
+#bars .mrow .cat{font-size:11.5px; font-weight:500; color:var(--ink-2); letter-spacing:.03em; text-transform:uppercase}
+#bars .mrow .val{text-align:right; font-size:12px; white-space:nowrap}
+#bars .mhead{font-size:9.5px; letter-spacing:.06em; text-transform:uppercase; color:var(--ink-3); border-bottom:0; padding-bottom:2px}
+#bars .mnow{white-space:nowrap; color:var(--ink)}
+#bars .mbars{display:flex; flex-direction:column; gap:3px; min-width:0}
+#bars .mb{display:flex; align-items:center; gap:6px; min-width:0}
+#bars .mt{flex:1; height:7px; display:flex; min-width:0; background:var(--rule)}
+#bars .mt i{display:block; height:100%} #bars .mt i.me, .mkey i.me{background:var(--win-strong)} #bars .mt i.op, .mkey i.op{background:var(--mid)} #bars .mt i.pale{opacity:.32}
+#bars .mv{width:34px; text-align:right; font-size:10.5px; color:var(--ink-2)}
+#bars .mr{font-size:10.5px; color:var(--ink-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.mkey{margin-left:6px; text-transform:none; letter-spacing:0} .mkey i{display:inline-block; width:10px; height:6px; margin:0 3px 0 6px; vertical-align:middle}
+#cat-note .mscore{font-size:17px; font-weight:600; color:var(--ink); margin-right:8px} #cat-note .mexp{color:var(--ink-2)} #cat-note .mage{display:block; font-size:10.5px; color:var(--ink-3)}
 #bars .bar{grid-template-columns:104px minmax(0,1fr) 84px; grid-template-areas:"cat track val" "cat qty qty"; row-gap:2px; column-gap:8px; padding:4px 0; border-bottom:1px solid var(--rule)}
 #bars .bar:last-of-type{border-bottom:0}
 #bars .bar .qty{font-size:10.5px; white-space:normal; line-height:1.3}
@@ -3718,6 +3731,29 @@ function computeBoard(league, snap, opts){
     }
     const res = {d, days, map, sit:true, tonight:true, rep:null}; TONIGHT.set(d, res); return res;
   }
+  /* this week's matchup as it stands (Dec 23, Matt: "it does matter to see the actual numbers"): per category the score
+     now (the pull's week-to-date stats), what's still to come (the same projection the odds use, without the banked
+     part), and the projected total = banked + still to come, for you and your opponent. Display only: the odds are
+     H.week's, unchanged. Score now: categories you lead, trail or tie on banked stats (lower wins where the league says). */
+  let MUNOW;
+  function matchupNow(){
+    if (MUNOW !== undefined) return MUNOW;
+    const oppT = oppName.week;
+    if (pts || !oppT || !banked) return (MUNOW = null);
+    const T = teamWeek(mine, "week", null, me), To = teamWeek(teams[oppT], "week", null, oppT);
+    const nm = M.catStats(M.bankVec(bankMe.week)), no = M.catStats(M.bankVec(bankOpp.week)), tm = M.catStats(T.v), to = M.catStats(To.v);
+    const att = (bk, c) => c.kind!=="ratio" || (+((bk||{})[c.den]||0) > 0);
+    let w = 0, l = 0, t = 0;
+    const cats = league.cats.map(c=>{
+      const ratio = c.kind==="ratio", a = att(bankMe.week, c), b = att(bankOpp.week, c);
+      const nowMe = a ? nm[c.key][0] : null, nowOpp = b ? no[c.key][0] : null;
+      const d = (nowMe==null || nowOpp==null) ? 0 : (nowMe - nowOpp)*(c.dir||1), lead = Math.abs(d) < 1e-9 ? 0 : d > 0 ? 1 : -1;
+      if (lead>0) w++; else if (lead<0) l++; else t++;
+      return {key:c.key, label:c.label, ratio, lead, nowMe, nowOpp, toMe: ratio ? null : tm[c.key][0], toOpp: ratio ? null : to[c.key][0],
+        projMe: H.week.stats[c.key][0], projOpp: H.week.oppStats[c.key][0], p: H.week.base.probs[c.key]};
+    });
+    return (MUNOW = {opp: oppT, through: mu.through || null, lastDay: weekDays[weekDays.length-1] || null, score:{w, l, t}, exp: H.week.base.score, cats});
+  }
   const VSFAS = new Map();
   function vsBestFAvs(spec){
     if (pts) return null;
@@ -3731,7 +3767,7 @@ function computeBoard(league, snap, opts){
     const res = {rep, map:out}; VSFAS.set(sk, res); return res;
   }
 
-  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vsBestFAvs, sitStart, tonight, ilMoves, vs, vsMove, vsBand, schedule, avgWeek, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
+  return {league, objective:league.objective, pts, M, me, today, teams, mine, fa, faRows, bestFA, vsBestFA, vsBestFAvs, sitStart, tonight, matchupNow, ilMoves, vs, vsMove, vsBand, schedule, avgWeek, leagueInfo: snap.league || null, AVF, REP, LF, droppable, pinRow, H, openSpots, faPlan, activeCap, evalMove, valuesFor, valuesAll, teamNeeds, deals, packagesFor, teamOf,
     suggestStrategy, suggestWeek, weekFA, stratDelta, spare, SECURE_FLOOR, FAIR, isFair, helpsBoth, swaps2, MUTUAL_MIN, MINE_MIN, collapseIdeas, dealPack, bands, dealBand, gamesOf, draws,
     header:{soFar, inPlay, addsLeft, addsUsed, addsMax:league.maxAdds, week:snap.week ? snap.week.n : null},
     oppName, missing, tipped:[...tipped], warnings, whatIf, allRows, onIL, source:opts.source};
@@ -4832,6 +4868,8 @@ function renderBars(B){
   }
   const P = H.base.probs, ms = H.stats || (H.base.v ? B.M.catStats(H.base.v) : {});
   const lab = S.planLabels ? (isR ? strategy(B) : weekStrat(B, h)) : null;
+  const MU = h==="week" && !(sp && !sp.field) && H.opp && B.matchupNow ? B.matchupNow() : null;
+  if (MU) return renderMatchup(B, MU, H, wi, lab);
   const sug = isR ? (B.suggestStrategy()||{}) : null, bd = isR && (!sp || sp.field) ? B.bands() : null;
   const pc = x => Math.round(x*100);
   $("cat-note").innerHTML = wi
@@ -4855,6 +4893,35 @@ function renderBars(B){
     const tip = `${c.label}: ${pc(v)}% to win it${sp?` in an average week against ${oppName(B)}`:H.opp?" against "+H.opp:isR?" in an average week against the league":""}${g?`, ${ord(g.rank)} of ${g.of} in the league`:""}${b?`; bad case ${pc(b.lo)}%, good case ${pc(b.hi)}% (the thin line)`:""}${wi?`; ${pc(a)}% with the move loaded`:""}.`;
     return `<div class="bar${l?" b"+l:""}" title="${esc(tip)}"><span class="cat">${name}${chip}</span><span class="track">${track}<i class="tick"></i></span><span class="val mono">${val}</span><span class="qty mono">${qty}</span></div>`;
   }).join("") + `<div class="wplan-note">${lab ? `${isR?"Season plan":HLONG[h]+" plan"}: ${lab.anySet ? `solid = your call, dashed = the board's suggestion${isR?"":` · <a href="#" data-wreset="${h}">back to the suggestion</a>`}` : "the board's suggestion"} · click a label to change it${isR?"":" · starts over each week"}. ` : ""}Click a category for ${S.tab==="players"?"the free agents who raise it":"trades and pickups that raise it"}.${isR?" The thin line under a bar runs from a bad case to a good case for injuries and form.":""}</div>${isR?gamesSetLine(B):""}`;
+}
+/* this week vs your opponent (Dec 23, Matt: "it does matter to see the actual numbers ... the matchup score"): the score
+   now from the pull's week-to-date stats, then each side's bar, banked (solid) plus still to come (pale) ending at the
+   projected total, then your odds. No color marks who leads (his call: "it's easy to recognize bigger numbers at a
+   glance"); color only tells your bar from theirs. The plan labels and category buttons work as on the other views. */
+function renderMatchup(B, MU, H, wi, lab){
+  const pc = x => Math.round(x*100), snap = D.snaps[S.cur], mins = snap && snap.ts ? (Date.now()-snap.ts)/60000 : null;
+  const ago = mins==null ? "" : mins<1 ? "just now" : mins<120 ? Math.round(mins)+" min ago" : mins<2880 ? Math.round(mins/60)+" h ago" : Math.round(mins/1440)+" days ago";
+  const at = snap && snap.ts ? new Date(snap.ts).toLocaleTimeString([], {hour:"numeric", minute:"2-digit"}) : "";
+  const sc = MU.score, end = MU.lastDay ? ({Su:"Sunday",M:"Monday",T:"Tuesday",W:"Wednesday",Th:"Thursday",F:"Friday",Sa:"Saturday"})[dow(MU.lastDay)] : "the end of the week";
+  $("cat-note").innerHTML = `<span class="mscore">${sc.w}–${sc.l}${sc.t?`–${sc.t}`:""} now</span> <span class="mexp">${wi ? `${H.base.score.toFixed(1)} → <b>${wi.score.toFixed(1)}</b> <span class="${cls(B,wi.score-H.base.score)}">${sg(B,wi.score-H.base.score)}</span> · <a href="#" data-clear="1">clear</a>` : `${MU.exp.toFixed(1)}`} of ${MU.cats.length} expected by ${end}</span>`
+    + `<span class="mage" title="${esc(`the score is the pull's week-to-date stats${MU.through?`, through ${MU.through}`:""}; games since then aren't in it`)}">score as of ${esc(at)}${ago?` (${ago})`:""}</span>`;
+  const bar = (now, proj, mx, cl) => { const n = Math.max(0, now||0), p = Math.max(n, proj||0), W = x => (mx>0 ? x/mx*100 : 0).toFixed(1);
+    return `<span class="mb"><span class="mt"><i class="${cl}" style="width:${W(n)}%"></i><i class="${cl} pale" style="width:${W(p-n)}%"></i></span><span class="mv mono">${p>=100||Number.isInteger(p)?Math.round(p):p.toFixed(1)}</span></span>`; };
+  const head = `<div class="mrow mhead"><span></span><span>Score now</span><span>Banked + still to come = projected <span class="mkey"><i class="me"></i>you <i class="op"></i>${esc(MU.opp)}</span></span><span class="val">Odds</span></div>`;
+  $("bars").innerHTML = head + MU.cats.map(m=>{
+    const c = B.league.cats.find(x=>x.key===m.key), v = m.p, a = wi ? wi.probs[m.key] : null, d = wi ? (a-v)*100 : 0;
+    const pm = wi && wi.stats && wi.stats[m.key] ? wi.stats[m.key][0] : m.projMe;
+    const l = lab ? lab.eff[m.key] : null, mineSet = l && !!lab.user[m.key], sl = l && lab.sug[m.key];
+    const chip = l ? `<button class="wl ${l}${mineSet?" set":""}" data-wstrat="${esc(m.key)}" title="${esc(`This week plan: ${LBL[l]}${mineSet?" (your call)":" (the board's suggestion)"}. The board suggests ${sl?LBL[sl.label]:"?"}${sl&&sl.note?": "+sl.note:""}. Click to change.`)}">${LBL[l]}</button>` : "";
+    const name = `<button class="catbtn" data-wantcat="${esc(m.key)}" title="${esc(S.tab==="players" && poolOf(B)==="FA" ? `sort free agents by what they add to ${c.label}` : `trades and pickups that raise ${c.label}`)}">${esc(c.label)}</button>`;
+    const now = `${fmtCat(c, m.nowMe)} – ${fmtCat(c, m.nowOpp)}`;
+    const mid = m.ratio
+      ? `<span class="mr mono">you ${fmtCat(c,m.nowMe)} → <b>${fmtCat(c,pm)}</b></span><span class="mr mono">them ${fmtCat(c,m.nowOpp)} → <b>${fmtCat(c,m.projOpp)}</b></span>`
+      : (()=>{ const mx = Math.max(pm, m.projOpp, m.nowMe||0, m.nowOpp||0); return bar(m.nowMe, pm, mx, "me") + bar(m.nowOpp, m.projOpp, mx, "op"); })();
+    const val = wi ? `${esc(SB.oddsLabel(a))} <span class="${ppc(d)}">${pp(d)}</span>` : esc(SB.oddsLabel(v));
+    const tip = `${c.label}: ${m.nowMe==null?"no attempts yet":fmtCat(c,m.nowMe)} to ${m.nowOpp==null?"no attempts yet":fmtCat(c,m.nowOpp)} now${m.ratio?"":`; still to come ${fmtCat(c,(wi?pm-(m.nowMe||0):m.toMe))} for you, ${fmtCat(c,m.toOpp)} for ${MU.opp}`}; projected ${fmtCat(c,pm)} to ${fmtCat(c,m.projOpp)}; ${pc(wi?a:v)}% to win it${c.dir<0?" (lower wins)":""}`;
+    return `<div class="mrow${l?" b"+l:""}" title="${esc(tip)}"><span class="cat">${name}${chip}</span><span class="mnow mono">${now}</span><span class="mbars">${mid}</span><span class="val mono">${val}</span></div>`;
+  }).join("") + `<div class="wplan-note">${lab ? `This week plan: ${lab.anySet ? `solid = your call, dashed = the board's suggestion · <a href="#" data-wreset="week">back to the suggestion</a>` : "the board's suggestion"} · click a label to change it` : ""}</div>`;
 }
 /* ---------- My team: you against everyone, an average week. One row per team, plus a league-average team; each
    cell your odds of winning that category in an average week against them. A loaded move shows its after. Click a
